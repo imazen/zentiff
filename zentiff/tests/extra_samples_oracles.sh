@@ -15,7 +15,7 @@ command -v "$MAGICK" >/dev/null
 # One test generates the native and metadata-bearing TIFFs and their expected RGBA.
 output=${ZENTIFF_ALPHA_ORACLE_DIR:?set a writable directory for the TIFF oracle outputs}
 mkdir -p "$output"
-cargo test --locked -p zentiff --features zencodec --test extra_samples
+cargo test --locked -p zentiff --features zencodec --test backend extra_samples::
 
 for layout in rgba-straight rgba-associated rgba-opaque graya-straight graya-associated; do
     for suffix in "" "-metadata"; do

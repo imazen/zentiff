@@ -1,11 +1,9 @@
 name: Rust CI
-on:
-  push:
-    branches: [ main ]
-  pull_request:
-    branches: [ main ]
+on: workflow_dispatch
+
 jobs:
   build:
+    if: github.repository == 'image-rs/image-tiff'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -36,6 +34,7 @@ jobs:
       run: cargo test -v && cargo doc -v
 
   test-platforms:
+    if: github.repository == 'image-rs/image-tiff'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -52,6 +51,7 @@ jobs:
       run: cargo test -v
 
   features:
+    if: github.repository == 'image-rs/image-tiff'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -89,6 +89,7 @@ jobs:
         run: cross test --target ${{ matrix.arch }}
 
   msrv:
+    if: github.repository == 'image-rs/image-tiff'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v6
@@ -98,6 +99,7 @@ jobs:
       run: cargo hack check --rust-version
 
   rustfmt:
+    if: github.repository == 'image-rs/image-tiff'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v6
@@ -108,6 +110,7 @@ jobs:
       run: cargo fmt -- --check
 
   clippy:
+    if: github.repository == 'image-rs/image-tiff'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v6

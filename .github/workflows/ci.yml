@@ -1,0 +1,278 @@
+name: zentiff CI
+
+on:
+  push:
+    branches: [main, zentiff-home]
+  pull_request:
+    branches: [main, zentiff-home]
+  workflow_dispatch:
+
+concurrency:
+  # `github.head_ref` is set ONLY on pull_request events. On a push it is
+  # empty, so the group fell through to `github.run_id` — unique per run,
+  # so pushes never collided and nothing was ever cancelled. `github.ref`
+  # is set on both event types (`refs/heads/main` on push,
+  # `refs/pull/N/merge` on a PR), so PR behaviour is unchanged while
+  # consecutive pushes to a branch now supersede each other.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CI: true
+
+jobs:
+  # ==========================================================================
+  # Native testing (5-platform matrix)
+  # ==========================================================================
+  test:
+    name: Test (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, name: Linux x64 }
+          - { os: ubuntu-24.04-arm, name: Linux aarch64 }
+          - { os: macos-latest, name: macOS arm64 }
+          - { os: windows-latest, name: Windows x64 }
+          - { os: windows-11-arm, name: Windows arm64 }
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install FFmpeg and TIFF readers (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          if [[ "${{ runner.arch }}" == X64 ]]; then
+            sudo apt-get install -y --no-install-recommends imagemagick libtiff-tools
+          fi
+
+      - name: Install FFmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install ffmpeg-full
+          printf '%s\n' "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
+
+      - name: Install FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        # Windows 11 ARM runs the x64 oracle under emulation. Rust stays native.
+        uses: FedericoCarboni/setup-ffmpeg@36c6454b5a2348e7794ba2d82a21506605921e3d # v3
+        with:
+          architecture: x64
+          ffmpeg-version: release
+
+      - name: Verify FFmpeg oracle
+        run: ffmpeg -version
+
+      - name: Test (default features)
+        run: cargo test --locked
+
+      - name: Verify TIFF alpha with libtiff and ImageMagick
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: ZENTIFF_ALPHA_ORACLE_DIR="$RUNNER_TEMP/zentiff-alpha" bash zentiff/tests/extra_samples_oracles.sh
+
+      - name: Test inventory disabled and sans-I/O with zencodec enabled
+        run: cargo test -p zentiff --features zencodec --test inventory_feature --test shared_contracts --test sansio
+
+      - name: Test (all features)
+        run: cargo test --locked --all-features
+
+      - name: Check no-default-features cores
+        run: cargo check --locked --no-default-features
+
+  # ==========================================================================
+  # Cross-compiled 32-bit testing (i686 via QEMU)
+  # ==========================================================================
+  test-i686:
+    name: Test i686
+    runs-on: ubuntu-24.04
+    env:
+      CODEC_CORPUS_CACHE: ${{ github.workspace }}/target/corpus-cache
+      CROSS_CONTAINER_OPTS: --security-opt seccomp=unconfined
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-unknown-linux-gnu
+
+      - name: Install cross
+        uses: taiki-e/install-action@cross
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: cross-i686
+
+      - name: Prefetch and validate TIFF corpus on the host
+        run: cargo test --locked -p zentiff --features inventory --test backend inventory::corpus_inventories_pass_check_inventory -- --exact
+
+      - name: Cache static FFmpeg
+        id: ffmpeg-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/media-oracle/ffmpeg
+          key: ffmpeg-i686-ubuntu24-${{ hashFiles('scripts/build-i686-ffmpeg.sh') }}
+
+      - name: Build static FFmpeg for cross
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        run: |
+          # The Cross container has its own userland and cannot use the host's shared libraries.
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++-multilib nasm
+          bash scripts/build-i686-ffmpeg.sh "$RUNNER_TEMP/ffmpeg-build" "$RUNNER_TEMP/media-oracle" "$(nproc)"
+
+      - name: Verify static FFmpeg
+        run: |
+          sha256sum "$RUNNER_TEMP/media-oracle/ffmpeg"
+          "$RUNNER_TEMP/media-oracle/ffmpeg" -version
+
+      - name: Mount the corpus cache and FFmpeg for cross
+        shell: bash
+        run: |
+          test -d "$PWD/target/corpus-cache"
+          echo "CODEC_CORPUS_CACHE=/codec-corpus" >> "$GITHUB_ENV"
+          echo "CROSS_CONTAINER_OPTS=--security-opt seccomp=unconfined -v $PWD/target/corpus-cache:/codec-corpus -v $RUNNER_TEMP/media-oracle/ffmpeg:/usr/local/bin/ffmpeg:ro" >> "$GITHUB_ENV"
+
+      - name: Test TIFF inventory with zencodec and inventory disabled (i686/QEMU)
+        run: cross test --locked --features zencodec --target i686-unknown-linux-gnu --test inventory_feature --test shared_contracts --test sansio
+
+      - name: Compare native and metadata-bearing RGBA with pinned FFmpeg
+        env:
+          ZENTIFF_ALPHA_ORACLE_DIR: ${{ runner.temp }}/zentiff-alpha-i686
+          FFMPEG: ${{ runner.temp }}/media-oracle/ffmpeg
+        run: |
+          mkdir -p "$ZENTIFF_ALPHA_ORACLE_DIR"
+          cargo test --locked --features zencodec --test backend extra_samples::
+          for suffix in "" "-metadata"; do
+            stem="$ZENTIFF_ALPHA_ORACLE_DIR/rgba-straight$suffix"
+            "$FFMPEG" -nostdin -v error -i "$stem.tif" -frames:v 1 -f rawvideo -pix_fmt rgba -y "$stem.ffmpeg"
+            cmp "$stem.rgba" "$stem.ffmpeg"
+          done
+      - name: Test (i686/QEMU)
+        run: cross test --locked --all-features --target i686-unknown-linux-gnu
+
+  # ==========================================================================
+  # WASI builds with the default codecs disabled
+  # ==========================================================================
+  wasm:
+    name: WASM (wasm32-wasip1)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check WASM inventory
+        run: cargo check -p zentiff --no-default-features --features inventory --target wasm32-wasip1
+
+      - name: Check WASM without default features
+        run: cargo check -p zentiff --no-default-features --target wasm32-wasip1
+
+  # ==========================================================================
+  # Clippy
+  # ==========================================================================
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Clippy (all features)
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
+  # ==========================================================================
+  # Format check
+  # ==========================================================================
+  fmt:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Format check
+        run: |
+          cargo fmt --all -- --check
+          rustfmt --edition 2024 --check zentiff/src/{modules,backends}.rs
+
+  # ==========================================================================
+  # MSRV check
+  # ==========================================================================
+  msrv:
+    name: MSRV (1.99)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install MSRV toolchain
+        run: rustup toolchain install 1.99.0 --no-self-update --profile minimal
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check MSRV
+        run: cargo +1.99.0 check --locked --all-features
+
+  tiff-inventory-oracle:
+    name: TIFF inventory independent reader
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install ExifTool
+        run: sudo apt-get update && sudo apt-get install -y libimage-exiftool-perl
+      - name: Compare directory and value byte ranges
+        env:
+          INVENTORY_ORACLE_EXIFTOOL: exiftool
+        run: cargo test -p zentiff --features inventory --test backend inventory::exiftool_oracle_agrees -- --exact --nocapture
+
+  fuzz-build:
+    name: Build fuzz targets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: zentiff/fuzz
+      - uses: taiki-e/install-action@cargo-fuzz
+      - run: cargo fuzz build --fuzz-dir zentiff/fuzz --all-features
+
+  package:
+    name: Verify offline crate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fetch --locked
+      - run: cargo package --locked --offline --all-features
