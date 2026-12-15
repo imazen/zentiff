@@ -42,7 +42,12 @@ impl TileAttributes {
     fn padding_down(&self) -> usize {
         (self.tile_length - self.image_height % self.tile_length) % self.tile_length
     }
+    /// Padding of a tile, given its index in the file's tile sequence.
+    ///
+    /// With `PlanarConfiguration = 2` the sequence holds one full tile grid per
+    /// plane, so the index is reduced to its position within its plane first.
     pub fn get_padding(&self, tile: usize) -> (usize, usize) {
+        let tile = tile % (self.tiles_across() * self.tiles_down());
         let row = tile / self.tiles_across();
         let column = tile % self.tiles_across();
 
@@ -87,6 +92,8 @@ pub(crate) struct Image {
     pub chroma_subsampling: (u16, u16),
     /// FillOrder: 1 = MSB-to-LSB (default), 2 = LSB-to-MSB (common in fax images)
     pub fill_order: u16,
+    /// `T4Options` (292) for Group 3 compression, 0 when absent.
+    pub t4_options: u32,
     /// The color map (palette) for `PhotometricInterpretation::RGBPalette`.
     /// Contains `3 * 2^BitsPerSample` u16 entries: R values, then G values, then B values.
     pub color_map: Option<Vec<u16>>,
@@ -171,12 +178,19 @@ impl Image {
             )));
         }
 
-        let photometric_interpretation = tag_reader
+        // `None` when the tag is absent; a present but unknown value is an error. A missing
+        // tag is resolved below, once the number of color samples is known.
+        let photometric_tag = match tag_reader
             .find_tag(Tag::PhotometricInterpretation)?
             .map(Value::into_u16)
             .transpose()?
-            .and_then(PhotometricInterpretation::from_u16)
-            .ok_or(TiffUnsupportedError::UnknownInterpretation)?;
+        {
+            Some(value) => Some(
+                PhotometricInterpretation::from_u16(value)
+                    .ok_or(TiffUnsupportedError::UnknownInterpretation)?,
+            ),
+            None => None,
+        };
 
         // Try to parse both the compression method and the number, format, and bits of the included samples.
         // If they are not explicitly specified, those tags are reset to their default values and not carried from previous images.
@@ -230,6 +244,16 @@ impl Image {
                 ));
             }
             Some(n) => n as u16,
+        };
+
+        // PhotometricInterpretation is required, but some scientific and GIS writers omit it.
+        // Follow libtiff's RGBA reader: one color sample is BlackIsZero, three are RGB, and any
+        // other count stays unsupported.
+        let photometric_interpretation = match (photometric_tag, photometric_samples) {
+            (Some(p), _) => p,
+            (None, 1) => PhotometricInterpretation::BlackIsZero,
+            (None, 3) => PhotometricInterpretation::RGB,
+            (None, _) => return Err(TiffUnsupportedError::UnknownInterpretation.into()),
         };
 
         let sample_format = match tag_reader.find_tag_uint_vec(Tag::SampleFormat)? {
@@ -317,6 +341,18 @@ impl Image {
             .map(Value::into_u16)
             .transpose()?
             .unwrap_or(1);
+
+        // T4Options (292) only matters for Group 3; it is read through its number because
+        // `Tag` has no named variant for it.
+        let t4_options = if compression_method == CompressionMethod::Fax3 {
+            tag_reader
+                .find_tag(Tag::Unknown(292))?
+                .map(Value::into_u32)
+                .transpose()?
+                .unwrap_or(0)
+        } else {
+            0
+        };
 
         let planes = match planar_config {
             PlanarConfiguration::Chunky => 1,
@@ -497,6 +533,7 @@ impl Image {
             chunk_bytes,
             chroma_subsampling,
             fill_order,
+            t4_options,
             color_map,
             decompression_to_host_endian: matches!(
                 compression_method,
@@ -699,6 +736,7 @@ impl Image {
         dimensions: (u32, u32),
         samples: u16,
         #[cfg_attr(not(feature = "fax"), allow(unused_variables))] fill_order: u16,
+        #[cfg_attr(not(feature = "fax"), allow(unused_variables))] t4_options: u32,
         #[cfg_attr(
             not(any(feature = "webp", feature = "fax", feature = "jpeg")),
             allow(unused_variables)
@@ -825,6 +863,18 @@ impl Image {
                 reader,
                 compressed_length,
                 fill_order,
+                super::stream::CcittScheme::Group3 {
+                    options: t4_options,
+                },
+                limits,
+            )?),
+            #[cfg(feature = "fax")]
+            CompressionMethod::Huffman => Box::new(super::stream::Group3Reader::new(
+                dimensions,
+                reader,
+                compressed_length,
+                fill_order,
+                super::stream::CcittScheme::ModifiedHuffman,
                 limits,
             )?),
             #[cfg(feature = "fax")]
@@ -1222,9 +1272,31 @@ impl Image {
             return Err(TiffError::LimitsExceeded);
         }
 
-        // TODO: Should these return errors instead?
-        assert!(layout.minimum_row_stride >= data_row_bytes);
-        assert!(buf.len() >= layout.row_stride * (data_dims.1 as usize - 1) + data_row_bytes);
+        // A chunk whose data does not fit the readout layout means the layout and the chunk
+        // geometry disagree; report it instead of panicking on malformed or unexpected input.
+        if layout.minimum_row_stride < data_row_bytes {
+            return Err(TiffError::UsageError(
+                UsageError::InsufficientOutputRowStride {
+                    needed: data_row_bytes,
+                    requested: layout.minimum_row_stride,
+                },
+            ));
+        }
+        let needed = match (data_dims.1 as usize).checked_sub(1) {
+            None => 0,
+            Some(rows) => rows
+                .checked_mul(layout.row_stride)
+                .and_then(|n| n.checked_add(data_row_bytes))
+                .ok_or(TiffError::LimitsExceeded)?,
+        };
+        if buf.len() < needed {
+            return Err(TiffError::UsageError(
+                UsageError::InsufficientOutputBufferSize {
+                    needed,
+                    provided: buf.len(),
+                },
+            ));
+        }
 
         let is_all_bits = samples == data_samples;
         let is_output_chunk_rows = layout.row_stride == chunk_row_bytes;
@@ -1237,6 +1309,7 @@ impl Image {
             chunk_dims,
             self.samples,
             self.fill_order,
+            self.t4_options,
             limits,
         )?;
 
