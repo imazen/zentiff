@@ -836,8 +836,11 @@ fn timeout() {
     let mut decoder = Decoder::open(std::io::Cursor::new(&image)).unwrap();
     let error = decoder.next_image().unwrap_err();
 
+    // Like libtiff, the decoder reads the IFD that closes the cycle and stops after it; that
+    // IFD's sizes are inconsistent. (Before the decoder followed libtiff here, the error was
+    // CycleInOffsets.)
     match error {
-        TiffError::FormatError(TiffFormatError::CycleInOffsets) => {}
+        TiffError::FormatError(TiffFormatError::InconsistentSizesEncountered) => {}
         e => panic!("Unexpected error {e:?}"),
     }
 }
@@ -1100,8 +1103,10 @@ fn test_gray_u7() {
 
 #[test]
 fn test_gray_u12_hpredict() {
-    // Delta-encoded 12-bit values: [100, 200, 300, 400, 1000, 2000, 3000, 4000]
-    test_image_sum_u16("hpredict-1c-12b.tiff", ColorType::Gray(12), 11000);
+    // Uncompressed, so the Predictor tag is ignored, as libtiff ignores it for codecs without a
+    // predictor: the stored deltas [100, 100, 100, 100, 1000, 1000, 1000, 1000] are the samples.
+    // (Applying the predictor gave [100, 200, 300, 400, 1000, 2000, 3000, 4000], sum 11000.)
+    test_image_sum_u16("hpredict-1c-12b.tiff", ColorType::Gray(12), 4400);
 }
 
 // ---- Old-style LZW ----

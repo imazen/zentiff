@@ -185,7 +185,8 @@ const FILES: &[(&str, Option<u32>)] = &[
     ("tests/libtiffpic/jim___gg.tif", Some(0x8c6a5e8f)),
     ("tests/libtiffpic/ladoga.tif", Some(0x9b118511)),
     ("tests/libtiffpic/off_l16.tif", Some(0)), // LogLuv decoder output varies across platforms
-    ("tests/libtiffpic/off_luv24.tif", Some(0x2bee71a2)),
+    // Bit-identical to libtiff 4.7.2 (its XYZ through the f32 XYZ-to-sRGB matrix, parity/).
+    ("tests/libtiffpic/off_luv24.tif", Some(0xb6ce05ce)),
     ("tests/libtiffpic/off_luv32.tif", Some(0)), // LogLuv decoder output varies across platforms
     ("tests/libtiffpic/oxford.tif", Some(0x355d2e3e)),
     ("tests/libtiffpic/pc260001.tif", Some(0xdb56b753)),
@@ -193,11 +194,13 @@ const FILES: &[(&str, Option<u32>)] = &[
     ("tests/libtiffpic/quad-lzw.tif", Some(0x6055f9ee)), // old-style (LSB) LZW
     ("tests/libtiffpic/quad-tile.tif", Some(0x6055f9ee)),
     ("tests/libtiffpic/README", None),
-    ("tests/libtiffpic/smallliz.tif", Some(0)), // unsupported Old JPEG compression (type 6)
+    // Old-style JPEG (6): the JPEGInterchangeFormat stream holds the whole JPEG.
+    ("tests/libtiffpic/smallliz.tif", Some(0xf9daaabf)),
     ("tests/libtiffpic/strike.tif", Some(0x016b0f6a)),
-    ("tests/libtiffpic/text.tif", Some(0)), // unsupported compression
+    ("tests/libtiffpic/text.tif", Some(0)), // ThunderScan data shorter than its rows; libtiff fails too
     ("tests/libtiffpic/ycbcr-cat.tif", Some(0x388a9d8f)),
-    ("tests/libtiffpic/zackthecat.tif", Some(0)), // unsupported Old JPEG compression (type 6)
+    // Old-style JPEG (6): tables from the JPEGQTables/DCTables/ACTables tags, one tile.
+    ("tests/libtiffpic/zackthecat.tif", Some(0x7ec06262)),
 ];
 
 fn main() {

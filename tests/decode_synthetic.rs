@@ -1364,7 +1364,7 @@ fn jbig() {
                 .map(|x| match y / 10 {
                     0 => (x / 3 + y / 2) % 7 == 0,
                     1 => x % 5 == y % 5,
-                    2 => ((x * 2_654_435_761) ^ (y * 40503)) % 11 < 3,
+                    2 => ((x as u64 * 2_654_435_761) ^ (y as u64 * 40503)) % 11 < 3,
                     _ => (x / 7 + y / 4) % 2 == 1,
                 })
                 .collect()
@@ -1501,4 +1501,188 @@ fn jbig() {
     let mut decoder = Decoder::open(Cursor::new(file)).unwrap();
     decoder.next_image().unwrap();
     assert!(decoder.read_image().is_err());
+}
+
+/// SGILog rows coded as literal runs of each byte plane (control byte < 128).
+fn sgilog_rle_rows(raw: &[u8], width: usize, bytes: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    for row in raw.chunks(width * bytes) {
+        for plane in 0..bytes {
+            let values: Vec<u8> = row.chunks(bytes).map(|p| p[plane]).collect();
+            for run in values.chunks(127) {
+                out.push(run.len() as u8);
+                out.extend_from_slice(run);
+            }
+        }
+    }
+    out
+}
+
+/// SGILog (34676, 34677) tiles whose width does not divide the image width: the readers decode
+/// whole rows, and the right border tiles were read only up to the image edge, which decoded
+/// nothing and left zeros. Tiles must decode to the samples the same image gives as strips.
+#[test]
+fn sgilog_border_tiles() {
+    let (width, height, tile) = (37usize, 23usize, 16usize);
+    // (compression, photometric, samples, raw bytes per pixel)
+    for (compression, photometric, samples, bytes) in [
+        (34676u16, 32844u16, 1u16, 2usize),
+        (34676, 32845, 3, 4),
+        (34677, 32845, 3, 3),
+    ] {
+        let raw: Vec<u8> = (0..width * height * bytes)
+            .map(|i| ((i * 151 + i / bytes * 7) % 251) as u8)
+            .collect();
+        let code = |pixels: &[u8], w: usize| {
+            if compression == 34677 {
+                pixels.to_vec()
+            } else {
+                sgilog_rle_rows(pixels, w, bytes)
+            }
+        };
+        let base = || {
+            synth::image(width as u32, height as u32, 16, samples, compression)
+                .short(262, &[photometric])
+        };
+        let strips = base()
+            .long(278, &[7])
+            .strips(
+                raw.chunks(width * bytes * 7)
+                    .map(|s| code(s, width))
+                    .collect(),
+            )
+            .build();
+        let tiles = base()
+            .short(322, &[tile as u16])
+            .short(323, &[tile as u16])
+            .tiles(
+                synth::tile_chunky(&raw, width, height, bytes, tile, tile)
+                    .iter()
+                    .map(|t| code(t, tile))
+                    .collect(),
+            )
+            .build();
+        assert_eq!(
+            decode_all_planes(tiles),
+            decode_all_planes(strips),
+            "compression {compression}, {samples} samples"
+        );
+    }
+}
+
+/// Point the first IFD's next pointer at `target` (an IFD offset, or 0).
+fn set_next_ifd(file: &mut [u8], target: u32) {
+    let ifd = u32::from_le_bytes(file[4..8].try_into().unwrap()) as usize;
+    let count = u16::from_le_bytes([file[ifd], file[ifd + 1]]) as usize;
+    let at = ifd + 2 + 12 * count;
+    file[at..at + 4].copy_from_slice(&target.to_le_bytes());
+}
+
+/// An IFD whose next pointer leads back into the chain decodes, and iteration stops there with
+/// CycleInOffsets every time it is asked, as libtiff reads such a file and reports "IFD looping".
+#[test]
+fn ifd_cycles_stop_after_the_closing_ifd() {
+    let pixels: Vec<u8> = (0..16).collect();
+    let mut file = synth::image(4, 4, 8, 1, 1)
+        .short(262, &[1])
+        .strips(vec![pixels.clone()])
+        .build();
+    let ifd0 = u32::from_le_bytes(file[4..8].try_into().unwrap());
+    set_next_ifd(&mut file, ifd0);
+
+    let mut decoder = Decoder::open(Cursor::new(file)).unwrap();
+    assert!(decoder.more_images());
+    decoder.next_image().unwrap();
+    let mut buffer = vec![0u8; 16];
+    decoder.read_image_bytes(&mut buffer).unwrap();
+    assert_eq!(buffer, pixels);
+    assert!(!decoder.more_images());
+    for _ in 0..3 {
+        assert!(matches!(
+            decoder.next_image(),
+            Err(tiff::TiffError::FormatError(
+                tiff::TiffFormatError::CycleInOffsets
+            ))
+        ));
+    }
+}
+
+/// A one-strip uncompressed gray TIFF in either byte order, built by hand (the synth builder
+/// writes little-endian files only).
+fn gray_tiff(big_endian: bool, width: u32, height: u32, bits: u16, data: &[u8]) -> Vec<u8> {
+    let u16b = |v: u16| {
+        if big_endian {
+            v.to_be_bytes()
+        } else {
+            v.to_le_bytes()
+        }
+    };
+    let u32b = |v: u32| {
+        if big_endian {
+            v.to_be_bytes()
+        } else {
+            v.to_le_bytes()
+        }
+    };
+    let mut out = if big_endian {
+        b"MM".to_vec()
+    } else {
+        b"II".to_vec()
+    };
+    out.extend_from_slice(&u16b(42));
+    let ifd = 8 + data.len() as u32 + (data.len() as u32 & 1);
+    out.extend_from_slice(&u32b(ifd));
+    out.extend_from_slice(data);
+    if data.len() % 2 == 1 {
+        out.push(0);
+    }
+    // (tag, type, value): SHORT values sit in the first two bytes of the value field.
+    let entries: [(u16, u16, u32); 8] = [
+        (256, 4, width),
+        (257, 4, height),
+        (258, 3, u32::from(bits)),
+        (259, 3, 1),
+        (262, 3, 1),
+        (273, 4, 8),
+        (278, 4, height),
+        (279, 4, data.len() as u32),
+    ];
+    out.extend_from_slice(&u16b(entries.len() as u16));
+    for (tag, ty, value) in entries {
+        out.extend_from_slice(&u16b(tag));
+        out.extend_from_slice(&u16b(ty));
+        out.extend_from_slice(&u32b(1));
+        if ty == 3 {
+            out.extend_from_slice(&u16b(value as u16));
+            out.extend_from_slice(&[0, 0]);
+        } else {
+            out.extend_from_slice(&u32b(value));
+        }
+    }
+    out.extend_from_slice(&[0; 4]);
+    out
+}
+
+/// 24-bit samples are three bytes in the file's byte order, as libtiff reads them (it swaps
+/// the triples of little-endian files); they were read as a big-endian bit stream, so
+/// little-endian files decoded with their bytes reversed.
+#[test]
+fn twenty_four_bit_samples_follow_the_byte_order() {
+    let values = [1u32, 0x00_0102, 0xAB_CDEF, 0xFF_FFFF, 0x80_0000, 0x12_3456];
+    for big_endian in [false, true] {
+        let data: Vec<u8> = values
+            .iter()
+            .flat_map(|v| {
+                let [_, a, b, c] = v.to_be_bytes();
+                if big_endian {
+                    [a, b, c]
+                } else {
+                    [c, b, a]
+                }
+            })
+            .collect();
+        let file = gray_tiff(big_endian, 3, 2, 24, &data);
+        let expected: Vec<u8> = values.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        assert_eq!(decode_all_planes(file), expected, "big endian {big_endian}");
+    }
 }

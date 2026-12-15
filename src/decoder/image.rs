@@ -302,16 +302,26 @@ impl Image {
             return Err(TiffUnsupportedError::InconsistentBitsPerSample(bits_per_sample).into());
         }
 
-        let predictor = tag_reader
-            .find_tag(Tag::Predictor)?
-            .map(Value::into_u16)
-            .transpose()?
-            .map(|p| {
-                Predictor::from_u16(p)
-                    .ok_or(TiffError::FormatError(TiffFormatError::UnknownPredictor(p)))
-            })
-            .transpose()?
-            .unwrap_or(Predictor::None);
+        // Like libtiff, only the codecs that define a predictor read the tag (LZW, Deflate,
+        // LZMA, Zstandard, PixarLog); with any other compression it is ignored.
+        let uses_predictor = matches!(
+            compression_method.to_u16(),
+            5 | 8 | 0x80B2 | 34925 | 0xC350 | 32909
+        );
+        let predictor = if uses_predictor {
+            tag_reader
+                .find_tag(Tag::Predictor)?
+                .map(Value::into_u16)
+                .transpose()?
+                .map(|p| {
+                    Predictor::from_u16(p)
+                        .ok_or(TiffError::FormatError(TiffFormatError::UnknownPredictor(p)))
+                })
+                .transpose()?
+                .unwrap_or(Predictor::None)
+        } else {
+            Predictor::None
+        };
 
         let planar_config = tag_reader
             .find_tag(Tag::PlanarConfiguration)?
@@ -793,17 +803,16 @@ impl Image {
     ) -> TiffResult<Box<dyn Read + 'r>> {
         Ok(match compression_method {
             CompressionMethod::None => Box::new(reader),
+            // The SGILog readers decode whole rows of 4-byte samples.
             CompressionMethod::SgiLog => match samples {
-                1 => Box::new(super::logluv::LogLuv16::new(
-                    reader,
-                    compressed_length,
-                    dimensions.0,
-                )?),
-                3 => Box::new(super::logluv::LogLuv32::new(
-                    reader,
-                    compressed_length,
-                    dimensions.0,
-                )?),
+                1 => Box::new(super::logluv::WholeRows::new(
+                    super::logluv::LogLuv16::new(reader, compressed_length, dimensions.0)?,
+                    dimensions.0 as usize * 4,
+                )),
+                3 => Box::new(super::logluv::WholeRows::new(
+                    super::logluv::LogLuv32::new(reader, compressed_length, dimensions.0)?,
+                    dimensions.0 as usize * 12,
+                )),
                 _ => {
                     return Err(TiffError::UnsupportedError(
                         TiffUnsupportedError::UnsupportedCompressionMethod(
@@ -812,11 +821,10 @@ impl Image {
                     ))
                 }
             },
-            CompressionMethod::SgiLog24 => Box::new(super::logluv::LogLuv24::new(
-                reader,
-                compressed_length,
-                dimensions.0,
-            )?),
+            CompressionMethod::SgiLog24 => Box::new(super::logluv::WholeRows::new(
+                super::logluv::LogLuv24::new(reader, compressed_length, dimensions.0)?,
+                dimensions.0 as usize * 12,
+            )),
             #[cfg(feature = "lzw")]
             CompressionMethod::LZW => Box::new(super::stream::LZWReader::new(
                 reader,
@@ -1627,7 +1635,16 @@ impl Image {
                 reader.read_exact(&mut packed)?;
 
                 let out_row = &mut row[..data_row_bytes];
-                unpack_bits(&packed, out_row, tiff_bps, samples_per_data_row, out_bps);
+                if tiff_bps == 24 {
+                    unpack_24(
+                        &packed,
+                        out_row,
+                        samples_per_data_row,
+                        decompressed_byte_order,
+                    );
+                } else {
+                    unpack_bits(&packed, out_row, tiff_bps, samples_per_data_row, out_bps);
+                }
 
                 // Unpacked values are in native byte order, so pass native to skip
                 // endianness conversion while still applying the predictor.
@@ -1872,6 +1889,21 @@ fn decode_jpeg(jpeg_data: Vec<u8>) -> TiffResult<Vec<u8>> {
 /// # Panics
 ///
 /// Panics if `dst` is too small for `num_samples` output samples.
+/// 24-bit samples, which libtiff reads as three bytes in the file's byte order (it swaps the
+/// triples of little-endian files), not as a big-endian bit stream like other odd depths.
+/// Writes native-endian u32 samples.
+fn unpack_24(src: &[u8], dst: &mut [u8], num_samples: usize, byte_order: ByteOrder) {
+    let (triples, _) = src.as_chunks::<3>();
+    let (out, _) = dst.as_chunks_mut::<4>();
+    for (o, &[a, b, c]) in out.iter_mut().zip(triples).take(num_samples) {
+        let v = match byte_order {
+            ByteOrder::LittleEndian => u32::from_le_bytes([a, b, c, 0]),
+            ByteOrder::BigEndian => u32::from_be_bytes([0, a, b, c]),
+        };
+        *o = v.to_ne_bytes();
+    }
+}
+
 fn unpack_bits(
     src: &[u8],
     dst: &mut [u8],
