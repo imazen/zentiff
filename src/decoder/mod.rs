@@ -2156,8 +2156,13 @@ impl<R: Seek + Read> ValueReader<R> {
             Some(t) => t,
             None => {
                 // Unknown type. Skip this entry according to spec.
-                reader.read_u32()?;
-                reader.read_u32()?;
+                if bigtiff {
+                    reader.read_u64()?;
+                    reader.read_u64()?;
+                } else {
+                    reader.read_u32()?;
+                    reader.read_u32()?;
+                }
                 return Ok(None);
             }
         };
