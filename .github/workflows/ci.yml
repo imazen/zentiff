@@ -264,7 +264,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: zentiff/fuzz
-      - uses: taiki-e/install-action@cargo-fuzz
+      - run: cargo install cargo-fuzz --version 0.13.1 --locked
       - run: cargo fuzz build --fuzz-dir zentiff/fuzz --all-features
 
   package:
