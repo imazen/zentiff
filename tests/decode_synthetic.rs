@@ -238,7 +238,8 @@ fn check_ccitt(
 
 /// Group 3 rows coded two-dimensionally (T4Options bit 0) were decoded as one-dimensional
 /// rows, producing wrong pixels; Modified Huffman (compression 2, upstream issue 405) was
-/// unsupported.
+/// unsupported, and so was CCITT RLEW (32771), Modified Huffman with rows on 16-bit
+/// boundaries.
 #[cfg(feature = "fax")]
 #[test]
 fn ccitt_group3_and_modified_huffman() {
@@ -254,6 +255,9 @@ fn ccitt_group3_and_modified_huffman() {
                     rows_per_strip,
                     synth::ccitt::modified_huffman,
                 );
+                check_ccitt(32771, None, fill_order, &rows, rows_per_strip, |r| {
+                    synth::ccitt::modified_huffman_aligned(r, 16)
+                });
                 for options in [0, 4] {
                     check_ccitt(3, Some(options), fill_order, &rows, rows_per_strip, |r| {
                         synth::ccitt::group3(r, options, 1)
@@ -1036,4 +1040,465 @@ fn old_style_jpeg() {
             );
         }
     }
+}
+
+/// PixarLog's companding curve, re-derived from libtiff's PixarLogMakeTables.
+#[cfg(feature = "deflate")]
+fn pixarlog_linear(token: u16) -> f32 {
+    let nlin = (1.0 / 1.004f64.ln()) as i32;
+    let c = 1.0 / f64::from(nlin);
+    let b = (-c * 1250.0).exp();
+    let linstep = b * c * std::f64::consts::E;
+    if i32::from(token) < nlin {
+        (f64::from(token) * linstep) as f32
+    } else {
+        (b * (c * f64::from(token)).exp()) as f32
+    }
+}
+
+/// PixarLog (32909): zlib-compressed 11-bit log tokens, 16 bits each in the file's byte order,
+/// differenced along each row a pixel apart, read as 8-bit, 16-bit or float samples. Checked
+/// against libtiff 4.7.2 on the parity matrix.
+#[test]
+#[cfg(feature = "deflate")]
+fn pixarlog() {
+    let (width, height) = (13usize, 6usize);
+    for samples in [1usize, 3, 4] {
+        let tokens: Vec<u16> = (0..width * height * samples)
+            .map(|i| ((i * 211 + i / samples * 37) % 2048) as u16)
+            .collect();
+        let strips: Vec<Vec<u8>> = tokens
+            .chunks(width * samples * 4)
+            .map(|rows| {
+                let differenced: Vec<u8> = rows
+                    .chunks(width * samples)
+                    .flat_map(|row| {
+                        (0..row.len()).map(move |i| {
+                            if i < samples {
+                                row[i]
+                            } else {
+                                row[i].wrapping_sub(row[i - samples]).wrapping_add(4096)
+                            }
+                        })
+                    })
+                    .flat_map(u16::to_le_bytes)
+                    .collect();
+                synth::deflate(&differenced)
+            })
+            .collect();
+        let photometric = if samples == 1 { 1 } else { 2 };
+        let file = |bits: u16, format: u16| {
+            let file = synth::image(width as u32, height as u32, bits, samples as u16, 32909)
+                .short(262, &[photometric])
+                .short(339, &vec![format; samples])
+                .long(278, &[4]);
+            let file = if samples == 4 {
+                file.short(338, &[2])
+            } else {
+                file
+            };
+            file.strips(strips.clone()).build()
+        };
+
+        let linear: Vec<f32> = tokens.iter().map(|&t| pixarlog_linear(t)).collect();
+        let to_int = |v: f32, max: f64| {
+            let v = f64::from(v) * max + 0.5;
+            if v > max {
+                max
+            } else {
+                v.trunc()
+            }
+        };
+        let expected8: Vec<u8> = linear.iter().map(|&v| to_int(v, 255.0) as u8).collect();
+        assert_eq!(
+            decode_all_planes(file(8, 1)),
+            expected8,
+            "8-bit, {samples} samples"
+        );
+        let expected16: Vec<u8> = linear
+            .iter()
+            .flat_map(|&v| (to_int(v, 65535.0) as u16).to_ne_bytes())
+            .collect();
+        assert_eq!(
+            decode_all_planes(file(16, 1)),
+            expected16,
+            "16-bit, {samples} samples"
+        );
+        let expected32: Vec<u8> = linear.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        assert_eq!(
+            decode_all_planes(file(32, 3)),
+            expected32,
+            "float, {samples} samples"
+        );
+    }
+
+    // Anchors: token 0 is black, 1250 is 1.0, the top of the curve clamps.
+    let tokens = [0u16, 1250, 2047];
+    let file = synth::image(3, 1, 8, 1, 32909)
+        .short(262, &[1])
+        .strips(vec![synth::deflate(
+            &[tokens[0], tokens[1] - tokens[0], tokens[2] - tokens[1]]
+                .iter()
+                .flat_map(|t| t.to_le_bytes())
+                .collect::<Vec<u8>>(),
+        )])
+        .build();
+    assert_eq!(decode_all_planes(file), [0, 255, 255]);
+}
+
+/// 2-bit pixels packed MSB first, padding bits 0.
+fn pack2(pixels: &[u8]) -> Vec<u8> {
+    pixels
+        .chunks(4)
+        .map(|p| {
+            p.iter()
+                .enumerate()
+                .fold(0, |b, (i, &v)| b | v << (6 - 2 * i))
+        })
+        .collect()
+}
+
+/// NeXT (32766) 2-bit gray: literal rows (0x00), literal spans in a white row (0x40, offset,
+/// length) and runs of `<gray:2><count:6>` codes. Rows the data does not reach stay white.
+/// libtiff 4.7.2, which has no NeXT encoder, decodes these files to the same samples.
+#[test]
+fn next() {
+    for width in [13usize, 64, 150] {
+        let height = 7usize;
+        let row_bytes = width.div_ceil(4);
+        let pixels =
+            |y: usize| -> Vec<u8> { (0..width).map(|x| ((x / (3 + y) + y) % 4) as u8).collect() };
+        let mut rows_data = Vec::new();
+        let mut expected = Vec::new();
+        for y in 0..height {
+            let row = pixels(y);
+            match y % 3 {
+                0 => {
+                    rows_data.push([vec![0x00], pack2(&row)].concat());
+                    expected.extend(pack2(&row));
+                }
+                1 => {
+                    let span = &pack2(&row)[1..3];
+                    rows_data.push([vec![0x40, 0, 1, 0, 2], span.to_vec()].concat());
+                    let mut white = vec![0xff; row_bytes];
+                    white[1..3].copy_from_slice(span);
+                    expected.extend(white);
+                }
+                _ => {
+                    let mut codes = Vec::new();
+                    let mut x = 0;
+                    while x < width {
+                        let n = row[x..]
+                            .iter()
+                            .take_while(|&&p| p == row[x])
+                            .count()
+                            .min(63);
+                        codes.push(row[x] << 6 | n as u8);
+                        x += n;
+                    }
+                    // Runs are never empty, so the first code is not 0x00 or 0x40.
+                    rows_data.push(codes);
+                    expected.extend(pack2(&row));
+                }
+            }
+        }
+        // Strips of 4 rows; the last strip's final row has no data and stays white.
+        let mut strips: Vec<Vec<u8>> = rows_data.chunks(4).map(|r| r.concat()).collect();
+        let last = strips.len() - 1;
+        let drop = rows_data[height - 1].len();
+        let keep = strips[last].len() - drop;
+        strips[last].truncate(keep);
+        expected[(height - 1) * row_bytes..].fill(0xff);
+
+        let file = synth::image(width as u32, height as u32, 2, 1, 32766)
+            .short(262, &[1])
+            .long(278, &[4])
+            .strips(strips)
+            .build();
+        assert_eq!(decode_all_planes(file), expected, "width {width}");
+    }
+}
+
+/// A JBIG TIFF of one bi-level image entity per strip, stored as libtiff stores it: bit-reversed
+/// when FillOrder is 1.
+fn jbig_tiff(
+    width: usize,
+    strips: &[(Vec<Vec<bool>>, synth::jbig::Params)],
+    fill_order: u16,
+) -> Vec<u8> {
+    let height: usize = strips
+        .iter()
+        .map(|(rows, p)| p.new_length.map_or(rows.len(), |n| n as usize))
+        .sum();
+    let data: Vec<Vec<u8>> = strips
+        .iter()
+        .map(|(rows, params)| {
+            let (mut bie, _) = synth::jbig::encode(rows, params);
+            if fill_order == 1 {
+                bie.iter_mut().for_each(|b| *b = b.reverse_bits());
+            }
+            bie
+        })
+        .collect();
+    synth::image(width as u32, height as u32, 1, 1, 34661)
+        .short(262, &[1])
+        .short(266, &[fill_order])
+        .long(278, &[strips[0].0.len() as u32])
+        .strips(data)
+        .build()
+}
+
+/// T.82 7.2.2: the recommendation's three single-progression tests on its artificial image.
+/// The test encoder reproduces the byte counts of Table 29, and the decoder returns the image.
+#[test]
+fn jbig_recommendation_tests() {
+    let image = synth::jbig::artificial_image();
+    assert_eq!(image.iter().flatten().filter(|&&p| p).count(), 861_965);
+    let cases = [
+        (
+            synth::jbig::Params {
+                l0: 1951,
+                ..Default::default()
+            },
+            [316_094, 317_362, 317_364, 317_364, 317_384],
+        ),
+        (
+            synth::jbig::Params {
+                l0: 1951,
+                two_line: true,
+                ..Default::default()
+            },
+            [315_887, 317_110, 317_112, 317_112, 317_132],
+        ),
+        (
+            // AT moves to tx = 8 at the top of stripe 9 (Table 28).
+            synth::jbig::Params {
+                l0: 128,
+                mx: 8,
+                tpbon: true,
+                at_moves: vec![(0, 9, 0, 8)],
+                ..Default::default()
+            },
+            [252_557, 253_593, 253_625, 253_633, 253_653],
+        ),
+    ];
+    let packed = synth::ccitt::pack(&image);
+    for (params, [scd, pscd, sde, bid, bie]) in cases {
+        let (_, counts) = synth::jbig::encode(&image, &params);
+        assert_eq!(
+            counts,
+            synth::jbig::Counts {
+                scd,
+                pscd,
+                sde,
+                bid,
+                bie,
+                per_layer: vec![[scd, pscd, sde]],
+            },
+            "two_line {} tpbon {}",
+            params.two_line,
+            params.tpbon
+        );
+        let file = jbig_tiff(1960, &[(image.clone(), params.clone())], 1);
+        assert_eq!(
+            decode_all_planes(file),
+            packed,
+            "two_line {}",
+            params.two_line
+        );
+    }
+}
+
+/// T.82 7.2.3: the recommendation's progressive test on its artificial image, six
+/// differential layers with typical and deterministic prediction. The test encoder reproduces
+/// every byte count of Table 32, and the decoder returns the image from the differential
+/// layers.
+#[test]
+fn jbig_recommendation_progressive_test() {
+    let image = synth::jbig::artificial_image();
+    let params = synth::jbig::Params {
+        layers: 6,
+        l0: 2,
+        mx: 8,
+        tpbon: true,
+        tpdon: true,
+        dpon: true,
+        // Table 31: AT moves in layer 6 at stripe 9 and in layer 5 at stripe 10.
+        at_moves: vec![(6, 9, 0, 8), (5, 10, 0, 4)],
+        ..Default::default()
+    };
+    let (_, counts) = synth::jbig::encode(&image, &params);
+    assert_eq!(
+        counts,
+        synth::jbig::Counts {
+            scd: 277_873,
+            pscd: 279_054,
+            sde: 279_278,
+            bid: 279_294,
+            bie: 279_314,
+            per_layer: vec![
+                [113, 114, 146],
+                [370, 373, 405],
+                [1_430, 1_434, 1_466],
+                [4_994, 5_010, 5_042],
+                [16_565, 16_634, 16_666],
+                [65_584, 65_905, 65_937],
+                [188_817, 189_584, 189_616],
+            ],
+        }
+    );
+    let file = jbig_tiff(1960, &[(image.clone(), params)], 1);
+    assert_eq!(decode_all_planes(file), synth::ccitt::pack(&image));
+}
+
+/// JBIG (34661) as libtiff stores it, beyond its own encoder's defaults: two- and three-line
+/// templates, typical prediction, stripes ending in SDRST, AT movements, a NEWLEN marker
+/// segment, a comment, both fill orders and several strips. libtiff 4.7.2 decodes
+/// jbigkit-written files of these kinds identically (`parity/jbig_tiff.c`).
+#[test]
+fn jbig() {
+    let (width, height) = (61usize, 40usize);
+    let rows: Vec<Vec<bool>> = (0..height)
+        .map(|y| {
+            (0..width)
+                .map(|x| match y / 10 {
+                    0 => (x / 3 + y / 2) % 7 == 0,
+                    1 => x % 5 == y % 5,
+                    2 => ((x * 2_654_435_761) ^ (y * 40503)) % 11 < 3,
+                    _ => (x / 7 + y / 4) % 2 == 1,
+                })
+                .collect()
+        })
+        .collect();
+    let base = synth::jbig::Params {
+        l0: 8,
+        mx: 8,
+        ..Default::default()
+    };
+    let variants = [
+        base.clone(),
+        synth::jbig::Params {
+            two_line: true,
+            ..base.clone()
+        },
+        synth::jbig::Params {
+            tpbon: true,
+            ..base.clone()
+        },
+        synth::jbig::Params {
+            two_line: true,
+            tpbon: true,
+            reset: true,
+            ..base.clone()
+        },
+        synth::jbig::Params {
+            tpbon: true,
+            reset: true,
+            at_moves: vec![(0, 1, 3, 6), (0, 3, 0, 0)],
+            ..base.clone()
+        },
+        synth::jbig::Params {
+            two_line: true,
+            at_moves: vec![(0, 2, 0, 7)],
+            comment: true,
+            ..base.clone()
+        },
+        synth::jbig::Params {
+            l0: 3,
+            tpbon: true,
+            ..base.clone()
+        },
+        // Differential layers, with typical and deterministic prediction, resets and an AT
+        // movement in a differential layer.
+        synth::jbig::Params {
+            layers: 2,
+            l0: 2,
+            tpbon: true,
+            tpdon: true,
+            dpon: true,
+            ..base.clone()
+        },
+        synth::jbig::Params {
+            layers: 1,
+            l0: 4,
+            two_line: true,
+            tpdon: true,
+            reset: true,
+            at_moves: vec![(1, 1, 2, 3)],
+            ..base.clone()
+        },
+        synth::jbig::Params {
+            layers: 3,
+            l0: 1,
+            dpon: true,
+            ..base.clone()
+        },
+    ];
+    for (i, params) in variants.iter().enumerate() {
+        for fill_order in [1, 2] {
+            let file = jbig_tiff(width, &[(rows.clone(), params.clone())], fill_order);
+            assert_eq!(
+                decode_all_planes(file),
+                synth::ccitt::pack(&rows),
+                "variant {i}, fill order {fill_order}"
+            );
+        }
+        // Two strips, each its own image entity.
+        let file = jbig_tiff(
+            width,
+            &[
+                (rows[..20].to_vec(), params.clone()),
+                (rows[20..].to_vec(), params.clone()),
+            ],
+            1,
+        );
+        assert_eq!(decode_all_planes(file), synth::ccitt::pack(&rows));
+    }
+
+    // NEWLEN: the entity says 40 rows, then ends the image after 33.
+    let params = synth::jbig::Params {
+        new_length: Some(33),
+        ..base
+    };
+    let file = jbig_tiff(width, &[(rows.clone(), params)], 1);
+    let mut expected = synth::ccitt::pack(&rows[..33]);
+    assert_eq!(decode_all_planes(file), expected.clone());
+    // A strip larger than the decoded image keeps zeros after it, as libtiff fills it.
+    let (bie, _) = synth::jbig::encode(
+        &rows[..33],
+        &synth::jbig::Params {
+            l0: 8,
+            ..Default::default()
+        },
+    );
+    let file = synth::image(width as u32, 40, 1, 1, 34661)
+        .short(262, &[1])
+        .short(266, &[2])
+        .long(278, &[40])
+        .strips(vec![bie])
+        .build();
+    expected.resize(width.div_ceil(8) * 40, 0);
+    assert_eq!(decode_all_planes(file), expected);
+
+    // Coded data left over after a stripe's lines is rejected, as jbigkit rejects it.
+    let (mut bie, _) = synth::jbig::encode(
+        &rows,
+        &synth::jbig::Params {
+            l0: 8,
+            ..Default::default()
+        },
+    );
+    let end = (20..bie.len())
+        .find(|&i| bie[i] == 0xff && bie[i + 1] == 0x02)
+        .unwrap();
+    bie.splice(end..end, [0x55; 16]);
+    let file = synth::image(width as u32, 40, 1, 1, 34661)
+        .short(262, &[1])
+        .short(266, &[2])
+        .long(278, &[40])
+        .strips(vec![bie])
+        .build();
+    let mut decoder = Decoder::open(Cursor::new(file)).unwrap();
+    decoder.next_image().unwrap();
+    assert!(decoder.read_image().is_err());
 }

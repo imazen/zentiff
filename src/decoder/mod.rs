@@ -18,10 +18,14 @@ mod cycles;
 mod entry_reader;
 pub mod ifd;
 mod image;
+mod jbig;
 mod lerc_decode;
 mod logluv;
+mod next;
 #[cfg(feature = "jpeg")]
 mod ojpeg;
+#[cfg(feature = "deflate")]
+mod pixarlog;
 mod stream;
 mod tag_reader;
 
