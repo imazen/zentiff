@@ -38,10 +38,10 @@ tar -xJf ffmpeg.tar.xz
     --arch=x86 --cc='gcc -m32' --extra-ldflags=-static --pkg-config-flags=--static \
     --disable-autodetect --disable-everything --disable-debug --disable-doc \
     --disable-network --disable-ffprobe --enable-libvpx \
-    --enable-decoder=jpeg2000,vp8,vp9,wrapped_avframe \
+    --enable-decoder=jpeg2000,tiff,vp8,vp9,wrapped_avframe \
     --enable-encoder=libvpx_vp8,libvpx_vp9,rawvideo,wrapped_avframe \
     --enable-parser=jpeg2000,vp8,vp9 \
-    --enable-demuxer=image_j2k_pipe,ivf,matroska --enable-muxer=ivf,null,rawvideo \
+    --enable-demuxer=image2,image_j2k_pipe,ivf,matroska,tiff_pipe --enable-muxer=ivf,null,rawvideo \
     --enable-indev=lavfi --enable-filter=color,format,scale,testsrc2 \
     --enable-protocol=file,pipe
   make -j"$jobs" ffmpeg
