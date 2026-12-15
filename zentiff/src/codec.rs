@@ -1078,7 +1078,8 @@ pub(crate) fn tiff_info_to_image_info(tiff: &TiffInfo) -> ImageInfo {
         .with_orientation(orientation)
         .with_bit_depth(tiff.bit_depth)
         .with_channel_count(tiff.channels as u8)
-        .with_source_encoding_details(TiffSourceEncoding);
+        .with_source_encoding_details(TiffSourceEncoding)
+        .with_warnings(tiff.metadata_warnings().to_vec());
 
     // Multi-page TIFF
     if tiff.primary_pages > 1 {
