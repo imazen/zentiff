@@ -1,6 +1,7 @@
 #![cfg(feature = "zencodec")]
 #![allow(deprecated)] // Keep the inspector compatible with tiff 0.11.3.
 
+use crate::tiff;
 use std::io::Cursor;
 
 use enough::Unstoppable;

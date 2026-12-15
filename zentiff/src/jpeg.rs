@@ -15,9 +15,9 @@
 
 use crate::alloc_util::{AllocPref, vec_zeroed};
 use crate::error::{Result, TiffError};
+use crate::tiff::decoder::{Decoder, DecodingResult};
+use crate::tiff::tags::Tag;
 use enough::Stop;
-use tiff::decoder::{Decoder, DecodingResult};
-use tiff::tags::Tag;
 use whereat::at;
 use zenjpeg::decoder::{ColorSpace, OutputTarget, PixelFormat};
 

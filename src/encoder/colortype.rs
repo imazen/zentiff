@@ -1,4 +1,4 @@
-use crate::tags::{PhotometricInterpretation, SampleFormat};
+use crate::tiff::tags::{PhotometricInterpretation, SampleFormat};
 
 /// Apply floating-point predictor encoding to a row of floating-point samples.
 ///

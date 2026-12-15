@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 use std::io::{self, Read, Seek};
 use std::num::NonZeroUsize;
 
-use crate::tags::{
+use crate::tiff::tags::{
     ByteOrder, IfdPointer, PhotometricInterpretation, PlanarConfiguration, Predictor, SampleFormat,
     Tag, TiffVariant, Type, ValueBuffer,
 };
-use crate::{
+use crate::tiff::{
     ColorType, Directory, TiffError, TiffFormatError, TiffResult, TiffUnsupportedError, UsageError,
 };
 
@@ -783,10 +783,10 @@ fn fix_endianness(buf: &mut [u8], byte_order: ByteOrder, bit_depth: u8) {
     let host = ByteOrder::native();
 
     let class = match bit_depth {
-        0..=8 => crate::tags::EndianBytes::One,
-        9..=16 => crate::tags::EndianBytes::Two,
-        17..=32 => crate::tags::EndianBytes::Four,
-        _ => crate::tags::EndianBytes::Eight,
+        0..=8 => crate::tiff::tags::EndianBytes::One,
+        9..=16 => crate::tiff::tags::EndianBytes::Two,
+        17..=32 => crate::tiff::tags::EndianBytes::Four,
+        _ => crate::tiff::tags::EndianBytes::Eight,
     };
 
     host.convert_endian_bytes(class, buf, byte_order);
@@ -2381,7 +2381,7 @@ impl<'l> IfdDecoder<'l> {
 #[cfg(test)]
 mod tests {
     use super::Decoder;
-    use crate::{
+    use crate::tiff::{
         bytecast, encoder,
         tags::{ByteOrder, Tag, ValueBuffer},
     };

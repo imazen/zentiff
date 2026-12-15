@@ -5,8 +5,8 @@
 //! through tables it builds in double precision to the format the bit depth implies: 8-bit and
 //! 16-bit unsigned integers, or 32-bit floats. Samples come out in native byte order.
 
-use crate::tags::{ByteOrder, SampleFormat};
-use crate::{TiffError, TiffFormatError, TiffResult, TiffUnsupportedError};
+use crate::tiff::tags::{ByteOrder, SampleFormat};
+use crate::tiff::{TiffError, TiffFormatError, TiffResult, TiffUnsupportedError};
 use std::io::Read;
 use std::sync::OnceLock;
 

@@ -68,7 +68,6 @@
 //! assert_eq!(packed, [0x00]); // all-black row under PDF BlackIs1=false (0 = black)
 //! ```
 
-#![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
 
 extern crate alloc;
@@ -78,13 +77,7 @@ use core::convert::Infallible;
 use core::fmt;
 use core::ops::Not;
 
-#[cfg(feature = "debug")]
-macro_rules! debug {
-    ($($arg:expr),*) => (
-        std::println!($($arg),*)
-    )
-}
-#[cfg(not(feature = "debug"))]
+#[cfg(test)]
 macro_rules! debug {
     ($($arg:expr),*) => {
         ()
@@ -101,10 +94,9 @@ pub mod decoder;
 
 pub mod unified;
 
+#[cfg(test)]
 pub mod encoder;
 
-/// Minimal single-strip TIFF header writer helper.
-pub mod tiff;
 
 /// Low-level trait used to read data bitwise.
 ///

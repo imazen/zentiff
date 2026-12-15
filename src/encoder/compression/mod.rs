@@ -1,4 +1,4 @@
-use crate::tags::CompressionMethod;
+use crate::tiff::tags::CompressionMethod;
 use std::io::{self, Write};
 
 #[cfg(feature = "deflate")]

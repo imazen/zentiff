@@ -8,7 +8,7 @@ use std::{
     num::{NonZeroU64, TryFromIntError},
 };
 
-use crate::{
+use crate::tiff::{
     decoder::ifd::Entry,
     error::{TiffResult, UsageError},
     tags::{
@@ -37,7 +37,7 @@ use self::writer::*;
 ///
 /// [Predictor::Horizontal] is for integer sample types.
 /// [Predictor::FloatingPoint] is for floating-point sample types (f32, f64).
-pub type Predictor = crate::tags::Predictor;
+pub type Predictor = crate::tiff::tags::Predictor;
 #[cfg(feature = "deflate")]
 pub type DeflateLevel = compression::DeflateLevel;
 
@@ -76,7 +76,7 @@ impl Compression {
             #[cfg(feature = "lzw")]
             Compression::Lzw => compression::Lzw {}.get_algorithm(),
             #[cfg(feature = "deflate")]
-            Compression::Deflate(ref level) => {
+            Compression::Deflate(level) => {
                 compression::Deflate::with_level(*level).get_algorithm()
             }
             Compression::Packbits => compression::Packbits {}.get_algorithm(),
@@ -343,7 +343,7 @@ impl<'a, W: 'a + Write + Seek, K: TiffKind> DirectoryEncoder<'a, W, K> {
     /// exactly as-is.
     ///
     /// An error is returned if the byte order of the presented value does not match the byte order
-    /// of the underlying file (i.e. the [native byte order](`crate::tags::ByteOrder::native`)).
+    /// of the underlying file (i.e. the [native byte order](`crate::tiff::tags::ByteOrder::native`)).
     pub fn write_tag_buf(&mut self, tag: Tag, value: &ValueBuffer) -> TiffResult<()> {
         let entry = self.write_entry_buf(value)?;
         self.directory.extend([(tag, entry)]);
@@ -370,7 +370,7 @@ impl<'a, W: 'a + Write + Seek, K: TiffKind> DirectoryEncoder<'a, W, K> {
     /// offset field directly. Use [`Self::write_entry_buf`] instead.
     ///
     /// An error is returned if the byte order of the presented value does not match the byte order
-    /// of the underlying file (i.e. the [native byte order](`crate::tags::ByteOrder::native`)).
+    /// of the underlying file (i.e. the [native byte order](`crate::tiff::tags::ByteOrder::native`)).
     pub fn write_data_buf(&mut self, value: &ValueBuffer) -> TiffResult<u64> {
         self.check_value_byteorder(value)?;
         let offset = self.writer.offset();
@@ -400,7 +400,7 @@ impl<'a, W: 'a + Write + Seek, K: TiffKind> DirectoryEncoder<'a, W, K> {
     /// Write a directory value into the file.
     ///
     /// An error is returned if the byte order of the presented value does not match the byte order
-    /// of the underlying file (i.e. the [native byte order](`crate::tags::ByteOrder::native`)).
+    /// of the underlying file (i.e. the [native byte order](`crate::tiff::tags::ByteOrder::native`)).
     ///
     /// Returns an [`Entry`]. If the value is short enough it will *not* be written in the file but
     /// stored in the entry's offset field.

@@ -1,7 +1,7 @@
 use half::f16;
 use std::alloc::{Layout, LayoutError};
 
-use crate::{
+use crate::tiff::{
     bytecast,
     decoder::{BufferLayoutPreference, Limits},
     error::{TiffError, TiffResult, TiffUnsupportedError},

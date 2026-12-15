@@ -1,5 +1,6 @@
 //! TIFF image collections registered through [`zencodec::CodecSet`].
 
+use crate::tiff;
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 use enough::Stop;
 use whereat::{At, at};
@@ -520,5 +521,5 @@ fn write_pages<K: tiff::encoder::TiffKind>(
 }
 
 fn tiff_error(error: tiff::TiffError) -> At<TiffError> {
-    at!(TiffError::from(error))
+    at!(TiffError::from_tiff(error))
 }

@@ -1,17 +1,22 @@
 //! Explicit native TIFF decode/encode measurements and exact round trips.
 use enough::Unstoppable;
-use std::io::Cursor;
 use zenbench::prelude::*;
+use zenpixels::{PixelBuf, PixelFormat};
 zenbench::main!(|suite| {
     for side in [64u32, 256, 1024, 4096] {
         let pixels: Vec<u8> = (0..side * side)
             .flat_map(|i| [(i ^ (i / side)) as u8, (i * 3) as u8, (i * 7) as u8])
             .collect();
-        let mut data = Vec::new();
-        tiff::encoder::TiffEncoder::new(Cursor::new(&mut data))
-            .unwrap()
-            .write_image::<tiff::encoder::colortype::RGB8>(side, side, &pixels)
-            .unwrap();
+        let source =
+            PixelBuf::from_typed(pixels.clone(), side, side, PixelFormat::RGB8_SRGB).unwrap();
+        let data = zentiff::encode(
+            &source.as_view(),
+            &zentiff::TiffEncodeConfig::default()
+                .with_compression(zentiff::Compression::Uncompressed)
+                .with_predictor(zentiff::Predictor::None),
+            &Unstoppable,
+        )
+        .unwrap();
         let data: &'static [u8] = Box::leak(data.into_boxed_slice());
         let check =
             zentiff::decode(data, &zentiff::TiffDecodeConfig::default(), &Unstoppable).unwrap();

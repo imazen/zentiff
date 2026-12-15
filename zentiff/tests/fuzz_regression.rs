@@ -44,7 +44,9 @@ use regress::RegressionSuite;
 const TRACKED_SEEDS: usize = 4;
 
 fn regression_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/regression")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("zentiff")
+        .join("fuzz/regression")
 }
 
 /// Replay every regression seed through every fuzz entry point.

@@ -3,9 +3,9 @@ use core::fmt;
 use core::mem;
 
 use super::{find_b1_idx, HORIZONTAL_BITS, PASS_BITS, VERTICAL_BITS};
-use crate::maps::{black, white, EDFB_HALF};
-use crate::unified::{StopCheck, StopReason};
-use crate::{Bits, Color};
+use crate::fax_backend::maps::{black, white, EDFB_HALF};
+use crate::fax_backend::unified::{StopCheck, StopReason};
+use crate::fax_backend::{Bits, Color};
 
 /// Error returned by [`Group4Encoder`] and [`encode_packed`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -570,7 +570,7 @@ fn encode_2d_row_fast(
 ///
 /// Accepts 1-bit packed scanlines ([`Self::encode_packed_row`], fastest),
 /// canonical transition slices ([`Self::encode_transitions`], zero-unpacking
-/// transcode from [`crate::unified::Row::transitions`]), or per-pixel
+/// transcode from [`crate::fax_backend::unified::Row::transitions`]), or per-pixel
 /// [`Color`] iterators ([`Self::encode_pels`]).
 ///
 /// # Example
@@ -673,7 +673,7 @@ impl Group4Encoder {
     /// Encode one scanline directly from canonical color-change positions.
     ///
     /// `transitions` must be strictly increasing and every element must be
-    /// `< columns` (matching [`crate::unified::Row::transitions`]), where the
+    /// `< columns` (matching [`crate::fax_backend::unified::Row::transitions`]), where the
     /// row implicitly starts in white (`&[]` = all white, `&[0]` = all black).
     ///
     /// Returns [`EncodeError::InvalidTransitions`] if `transitions` violates

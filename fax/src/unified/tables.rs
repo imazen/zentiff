@@ -2,7 +2,7 @@
 //!
 //! All 1D tables are generated in `const fn` (MSRV 1.71 compatible) from
 //! ITU-T T.4 Tables 1–3, and unit-tested for bit-exact parity against
-//! `crate::maps::{white::ENTRIES, black::ENTRIES}`.
+//! `crate::fax_backend::maps::{white::ENTRIES, black::ENTRIES}`.
 //!
 //! Total table footprint is ~3.1 KiB (fits cleanly in L1D cache):
 //! - `WHITE_MAIN`: 512 × `u16` (1 KiB) + `WHITE_EXT`: 32 × `u16` (64 B)
@@ -437,7 +437,7 @@ pub(super) static MODE_LUT: [u8; 64] = build_mode_lut();
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::maps::{black, white};
+    use crate::fax_backend::maps::{black, white};
 
     #[test]
     fn table_entries_match_maps_bit_for_bit() {

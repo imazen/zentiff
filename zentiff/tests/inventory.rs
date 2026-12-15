@@ -4,6 +4,7 @@
 //! sets, encoder output, a pinned synthetic fixture holding every TIFF unit
 //! type, and an optional cross-check against `exiftool -v3`.
 
+use crate::tiff;
 use std::path::{Path, PathBuf};
 
 use zencodec::decode::{DecodeJob, DecodePolicy, DecoderConfig};

@@ -10,6 +10,7 @@
 //! lone word-alignment byte becomes `Padding`); bytes after the last
 //! referenced byte are `Trailing`.
 
+use crate::tiff;
 use zenmeta::ifd::tags;
 use zenmeta::ifd::walk as tiff_walk;
 

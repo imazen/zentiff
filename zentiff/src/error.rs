@@ -1,5 +1,6 @@
 //! TIFF error types.
 
+use crate::tiff;
 use alloc::string::String;
 
 /// Errors from TIFF encode/decode operations.
@@ -158,8 +159,8 @@ impl From<enough::StopReason> for TiffError {
     }
 }
 
-impl From<tiff::TiffError> for TiffError {
-    fn from(e: tiff::TiffError) -> Self {
+impl TiffError {
+    pub(crate) fn from_tiff(e: tiff::TiffError) -> Self {
         match e {
             tiff::TiffError::FormatError(ref fe) => {
                 TiffError::Decode(alloc::format!("format error: {fe}"))
@@ -384,7 +385,7 @@ mod category_tests {
     fn tiff_int_size_error_becomes_overflow_variant() {
         // `tiff::TiffError::IntSizeError` must stay distinguishable, not folded
         // into a generic stringified bucket.
-        let converted: TiffError = tiff::TiffError::IntSizeError.into();
+        let converted: TiffError = TiffError::from_tiff(tiff::TiffError::IntSizeError);
         assert!(matches!(converted, TiffError::IntSizeOverflow));
         assert_eq!(converted.category(), C::Image(ImageError::Malformed));
     }
@@ -392,7 +393,7 @@ mod category_tests {
     #[test]
     fn tiff_io_error_unexpected_eof_becomes_truncated() {
         let io = std::io::Error::from(std::io::ErrorKind::UnexpectedEof);
-        let converted: TiffError = tiff::TiffError::IoError(io).into();
+        let converted: TiffError = TiffError::from_tiff(tiff::TiffError::IoError(io));
         assert!(matches!(converted, TiffError::Truncated(_)));
         assert_eq!(converted.category(), C::Image(ImageError::UnexpectedEof));
     }
@@ -400,7 +401,7 @@ mod category_tests {
     #[test]
     fn tiff_io_error_other_kind_stays_io() {
         let io = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-        let converted: TiffError = tiff::TiffError::IoError(io).into();
+        let converted: TiffError = TiffError::from_tiff(tiff::TiffError::IoError(io));
         assert!(matches!(converted, TiffError::Io(_)));
         assert!(matches!(converted.category(), C::Io(_)));
     }

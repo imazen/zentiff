@@ -17,15 +17,13 @@ libfuzzer-sys = "0.4.13"
 enough = { version = "0.4.5", default-features = false }
 
 [dependencies.zentiff]
-path = ".."
+path = "../.."
 features = ["all-codecs"]
 
 # Prevent this from interfering with workspaces
 [workspace]
 members = ["."]
 
-[patch.crates-io]
-tiff = { git = "https://github.com/lilith/image-tiff", rev = "6856a860346265947d9049f4d2019aad5beb562f" }
 
 [[bin]]
 name = "fuzz_decode"

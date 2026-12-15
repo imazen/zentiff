@@ -24,17 +24,15 @@
 //!   heaptrack_print heaptrack.heaptrack_decode.*.zst | less
 //!
 //! There is no committed TIFF fixture, so by default this synthesizes a 1024x1024
-//! RGB8 TIFF *once* (via the image-tiff encoder, the same dev-dependency the crate's
-//! tests use) and decodes it 8 times. The synthetic image is multi-strip, so the
+//! RGB8 TIFF *once* and decodes it 8 times. The synthetic image is multi-strip, so the
 //! allocation count can be judged relative to image size / strip count. The
 //! one-time synthesis is a small fixed cost in the trace; the decode loop is the
 //! signal. Pass any TIFF path to profile a real file; a large fixture should be
 //! decoded fewer times (pass a smaller `iters`).
 
+use enough::Unstoppable;
 use std::hint::black_box;
-use std::io::Cursor;
-
-use tiff::encoder::{TiffEncoder, colortype};
+use zenpixels::{PixelBuf, PixelFormat};
 
 /// Synthesize a multi-strip RGB8 TIFF of the given dimensions with asymmetric
 /// content (so the bytes don't trivially RLE away). Uncompressed strips — the
@@ -48,13 +46,15 @@ fn synth_tiff(w: u32, h: u32) -> Vec<u8> {
             pixels.push((x ^ y.wrapping_mul(5)) as u8);
         }
     }
-    let mut buf = Vec::new();
-    {
-        let mut enc = TiffEncoder::new(Cursor::new(&mut buf)).expect("tiff encoder");
-        enc.write_image::<colortype::RGB8>(w, h, &pixels)
-            .expect("write_image RGB8");
-    }
-    buf
+    let pixels = PixelBuf::from_typed(pixels, w, h, PixelFormat::RGB8_SRGB).unwrap();
+    zentiff::encode(
+        &pixels.as_view(),
+        &zentiff::TiffEncodeConfig::default()
+            .with_compression(zentiff::Compression::Uncompressed)
+            .with_predictor(zentiff::Predictor::None),
+        &Unstoppable,
+    )
+    .expect("encode RGB8 fixture")
 }
 
 fn main() {

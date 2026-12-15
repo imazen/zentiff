@@ -5,7 +5,7 @@
 //! `<gray:2><count:6>` codes that fill the row. Rows the data does not reach stay white
 //! (0xff bytes), as libtiff leaves them.
 
-use crate::{TiffError, TiffFormatError, TiffResult};
+use crate::tiff::{TiffError, TiffFormatError, TiffResult};
 
 const LITERAL_ROW: u8 = 0x00;
 const LITERAL_SPAN: u8 = 0x40;

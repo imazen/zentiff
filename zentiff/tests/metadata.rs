@@ -1,6 +1,7 @@
 //! Tests for TIFF metadata extraction (ICC, EXIF, XMP, IPTC, resolution,
 //! orientation, compression, photometric, page count, page name).
 
+use crate::tiff;
 use enough::Unstoppable;
 use zentiff::{TiffDecodeConfig, decode, probe};
 

@@ -64,7 +64,7 @@
 //!
 //! Neither [`Decoder::next_row`] nor [`decode_slice`] / [`decode`] synthesizes
 //! trailing all-white padding rows when a stream ends early (only legacy
-//! [`crate::decoder::decode_g4`] preserves white padding).
+//! [`crate::fax_backend::decoder::decode_g4`] preserves white padding).
 //!
 //! # Scope and compatibility notes
 //!
@@ -94,8 +94,8 @@ mod rtc;
 mod stop;
 mod tables;
 
-pub use crate::decoder::pels;
-pub use crate::Color;
+pub use crate::fax_backend::decoder::pels;
+pub use crate::fax_backend::Color;
 pub use reader::{ByteSource, SliceInput};
 pub use stop::{StopCheck, StopReason};
 
@@ -108,7 +108,7 @@ use core::convert::Infallible;
 use core::fmt;
 use core::mem;
 
-use crate::decoder::DecodeError;
+use crate::fax_backend::decoder::DecodeError;
 
 use decode::{decode_1d_line, decode_2d_line};
 use reader::UnifiedReader;

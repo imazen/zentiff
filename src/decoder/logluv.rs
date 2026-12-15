@@ -1,6 +1,6 @@
 use std::io::{Read, Take};
 
-use crate::TiffError;
+use crate::tiff::TiffError;
 
 pub struct LogLuv24<R> {
     reader: Take<R>,

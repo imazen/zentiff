@@ -1,6 +1,6 @@
 pub mod mode {
     pub use super::*;
-    use crate::{BitReader, Bits};
+    use crate::fax_backend::{BitReader, Bits};
     static PREFIX_LUT_0: [Entry<Mode>; 128usize] = [
         Entry::Value(Mode::EOF, 12u8),
         Entry::Value(Mode::Extension, 7u8),
@@ -168,7 +168,7 @@ pub mod mode {
 }
 pub mod black {
     pub use super::*;
-    use crate::{BitReader, Bits};
+    use crate::fax_backend::{BitReader, Bits};
     static LEAF_LUT_00000: [Option<(u16, u8)>; 256usize] = [
         None,
         None,
@@ -815,7 +815,7 @@ pub mod black {
 }
 pub mod white {
     pub use super::*;
-    use crate::{BitReader, Bits};
+    use crate::fax_backend::{BitReader, Bits};
     static LEAF_LUT_0000: [Option<(u16, u8)>; 256usize] = [
         None,
         None,

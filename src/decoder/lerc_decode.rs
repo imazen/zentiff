@@ -7,8 +7,8 @@
 //! (alpha = 255 * mask), and float samples stored as one band per sample (liblerc 3+). Invalid
 //! float pixels decode as NaN, as libtiff fills them. Samples come out in native byte order.
 
-use crate::tags::SampleFormat;
-use crate::{TiffError, TiffFormatError, TiffResult, TiffUnsupportedError};
+use crate::tiff::tags::SampleFormat;
+use crate::tiff::{TiffError, TiffFormatError, TiffResult, TiffUnsupportedError};
 use ::lerc::bitmask::BitMask;
 use ::lerc::DataType;
 
@@ -96,7 +96,7 @@ fn unwrap_blob(compressed: Vec<u8>, method: u32, limit: usize) -> TiffResult<Vec
         ),
         _ => Err(TiffError::UnsupportedError(
             TiffUnsupportedError::UnsupportedCompressionMethod(
-                crate::tags::CompressionMethod::Unknown(34887),
+                crate::tiff::tags::CompressionMethod::Unknown(34887),
             ),
         )),
     }
@@ -122,7 +122,7 @@ pub(crate) fn decode(compressed: Vec<u8>, chunk: &LercChunk<'_>) -> TiffResult<V
     let info = ::lerc::decode_info(&blob).map_err(|e| corrupt(&e.to_string()))?;
     let data_type = expected_type(chunk.sample_format, chunk.bits_per_sample).ok_or(
         TiffError::UnsupportedError(TiffUnsupportedError::UnsupportedCompressionMethod(
-            crate::tags::CompressionMethod::Unknown(34887),
+            crate::tiff::tags::CompressionMethod::Unknown(34887),
         )),
     )?;
     if info.data_type != data_type {

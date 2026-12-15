@@ -1,21 +1,21 @@
 use core::fmt;
 use std::{collections::BTreeMap, num::NonZeroU64};
 
-use crate::{
+use crate::tiff::{
     decoder::ifd::Entry,
     tags::{IfdPointer, Tag},
 };
 
 /// An Image File Directory (IFD).
 ///
-/// A directory is a map of [`Tag`]s to [`Value`](crate::decoder::ifd::Value)s. The values are
+/// A directory is a map of [`Tag`]s to [`Value`](crate::tiff::decoder::ifd::Value)s. The values are
 /// stored anywhere in the file, with the directory containing the offsets and length of the
 /// associated values for each tag present in the directory.
 ///
 /// A directory can be created with with
-/// [`Decoder::read_directory`](crate::decoder::Decoder::read_directory) or as an empty directory
+/// [`Decoder::read_directory`](crate::tiff::decoder::Decoder::read_directory) or as an empty directory
 /// to be extended with entries. A directory may be used with
-/// [`Decoder::read_directory_tags`](crate::decoder::Decoder::read_directory_tags) to read the
+/// [`Decoder::read_directory_tags`](crate::tiff::decoder::Decoder::read_directory_tags) to read the
 /// values associated with tags from an underlying file.
 #[doc(alias = "IFD")]
 #[derive(Clone)]
@@ -106,7 +106,7 @@ impl Directory {
         }
     }
 
-    pub(crate) fn encoded_len<K: crate::encoder::TiffKind>(&self) -> u64 {
+    pub(crate) fn encoded_len<K: crate::tiff::encoder::TiffKind>(&self) -> u64 {
         let (len_count, len_offset);
 
         match std::mem::size_of::<K::OffsetType>() {
@@ -152,7 +152,7 @@ impl core::iter::FromIterator<(Tag, Entry)> for Directory {
 #[cfg(test)]
 mod tests {
     use super::Directory;
-    use crate::{decoder::ifd::Entry, tags::Tag};
+    use crate::tiff::{decoder::ifd::Entry, tags::Tag};
 
     #[test]
     fn directory_multiple_entries() {
@@ -161,7 +161,7 @@ mod tests {
 
         dir.extend((0..=u16::MAX).map(|i| {
             let tag = Tag::Unknown(1);
-            let entry = Entry::new_u64(crate::tags::Type::BYTE, i.into(), [0; 8]);
+            let entry = Entry::new_u64(crate::tiff::tags::Type::BYTE, i.into(), [0; 8]);
             (tag, entry)
         }));
 
@@ -180,7 +180,7 @@ mod tests {
         let mut dir = Directory::empty();
         assert_eq!(dir.len(), 0);
 
-        let fake_entry = Entry::new_u64(crate::tags::Type::BYTE, 0, [0; 8]);
+        let fake_entry = Entry::new_u64(crate::tiff::tags::Type::BYTE, 0, [0; 8]);
         dir.extend((0..32).map(|i| {
             let tag = Tag::Unknown(i);
             let entry = fake_entry.clone();

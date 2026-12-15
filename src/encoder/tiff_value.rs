@@ -1,6 +1,6 @@
 use std::{borrow::Cow, io::Write, slice::from_ref};
 
-use crate::{bytecast, tags, tags::Type, TiffError, TiffFormatError, TiffResult};
+use crate::tiff::{bytecast, tags, tags::Type, TiffError, TiffFormatError, TiffResult};
 
 use super::writer::TiffWriter;
 
@@ -633,7 +633,7 @@ where
 
 macro_rules! impl_tiff_value_for_contiguous_sequence {
     ($inner_type:ty; $bytes:expr; $field_type:expr) => {
-        impl $crate::encoder::TiffValue for [$inner_type] {
+        impl $crate::tiff::encoder::TiffValue for [$inner_type] {
             const BYTE_LEN: u8 = $bytes;
             const FIELD_TYPE: Type = $field_type;
 

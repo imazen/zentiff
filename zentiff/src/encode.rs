@@ -1,8 +1,9 @@
 //! TIFF encoding.
 
+use crate::tiff;
+use crate::tiff::tags::{ExtraSamples, Tag};
 use alloc::vec::Vec;
 use enough::Stop;
-use tiff::tags::{ExtraSamples, Tag};
 use whereat::{ResultAtExt, at};
 use zenpixels::{AlphaMode, ChannelOrder, PixelFormat, PixelView, SampleType};
 
@@ -433,12 +434,13 @@ pub fn encode(
     let mut buf = std::io::Cursor::new(Vec::new());
 
     if config.big_tiff {
-        let enc =
-            tiff::encoder::TiffEncoder::new_big(&mut buf).map_err(|e| at!(TiffError::from(e)))?;
+        let enc = tiff::encoder::TiffEncoder::new_big(&mut buf)
+            .map_err(|e| at!(TiffError::from_tiff(e)))?;
         let mut enc = enc.with_compression(compression).with_predictor(predictor);
         write_image(&mut enc, width, height, desc, &data).at()?;
     } else {
-        let enc = tiff::encoder::TiffEncoder::new(&mut buf).map_err(|e| at!(TiffError::from(e)))?;
+        let enc =
+            tiff::encoder::TiffEncoder::new(&mut buf).map_err(|e| at!(TiffError::from_tiff(e)))?;
         let mut enc = enc.with_compression(compression).with_predictor(predictor);
         write_image(&mut enc, width, height, desc, &data).at()?;
     }
@@ -485,12 +487,13 @@ pub(crate) fn encode_with_meta(
     let mut buf = std::io::Cursor::new(Vec::new());
 
     if config.big_tiff {
-        let enc =
-            tiff::encoder::TiffEncoder::new_big(&mut buf).map_err(|e| at!(TiffError::from(e)))?;
+        let enc = tiff::encoder::TiffEncoder::new_big(&mut buf)
+            .map_err(|e| at!(TiffError::from_tiff(e)))?;
         let mut enc = enc.with_compression(compression).with_predictor(predictor);
         write_image_with_meta(&mut enc, width, height, desc, &data, meta).at()?;
     } else {
-        let enc = tiff::encoder::TiffEncoder::new(&mut buf).map_err(|e| at!(TiffError::from(e)))?;
+        let enc =
+            tiff::encoder::TiffEncoder::new(&mut buf).map_err(|e| at!(TiffError::from_tiff(e)))?;
         let mut enc = enc.with_compression(compression).with_predictor(predictor);
         write_image_with_meta(&mut enc, width, height, desc, &data, meta).at()?;
     }
@@ -568,17 +571,17 @@ fn write_image<W: std::io::Write + std::io::Seek, K: tiff::encoder::TiffKind>(
         // Gray
         (ChannelOrder::Gray, SampleType::U8) => {
             enc.write_image::<colortype::Gray8>(width, height, data)
-                .map_err(|e| at!(TiffError::from(e)))?;
+                .map_err(|e| at!(TiffError::from_tiff(e)))?;
         }
         (ChannelOrder::Gray, SampleType::U16) => {
             let samples = as_u16_slice(data)?;
             enc.write_image::<colortype::Gray16>(width, height, &samples)
-                .map_err(|e| at!(TiffError::from(e)))?;
+                .map_err(|e| at!(TiffError::from_tiff(e)))?;
         }
         (ChannelOrder::Gray, SampleType::F32) => {
             let samples = as_f32_slice(data)?;
             enc.write_image::<colortype::Gray32Float>(width, height, &samples)
-                .map_err(|e| at!(TiffError::from(e)))?;
+                .map_err(|e| at!(TiffError::from_tiff(e)))?;
         }
 
         // GrayAlpha — the tiff crate has no dedicated gray+alpha colortype, but
@@ -601,17 +604,17 @@ fn write_image<W: std::io::Write + std::io::Seek, K: tiff::encoder::TiffKind>(
         // RGB
         (ChannelOrder::Rgb, SampleType::U8) => {
             enc.write_image::<colortype::RGB8>(width, height, data)
-                .map_err(|e| at!(TiffError::from(e)))?;
+                .map_err(|e| at!(TiffError::from_tiff(e)))?;
         }
         (ChannelOrder::Rgb, SampleType::U16) => {
             let samples = as_u16_slice(data)?;
             enc.write_image::<colortype::RGB16>(width, height, &samples)
-                .map_err(|e| at!(TiffError::from(e)))?;
+                .map_err(|e| at!(TiffError::from_tiff(e)))?;
         }
         (ChannelOrder::Rgb, SampleType::F32) => {
             let samples = as_f32_slice(data)?;
             enc.write_image::<colortype::RGB32Float>(width, height, &samples)
-                .map_err(|e| at!(TiffError::from(e)))?;
+                .map_err(|e| at!(TiffError::from_tiff(e)))?;
         }
 
         // RGBA
@@ -659,20 +662,20 @@ where
 {
     let mut image = enc
         .new_image::<C>(width, height)
-        .map_err(|error| at!(TiffError::from(error)))?;
+        .map_err(|error| at!(TiffError::from_tiff(error)))?;
     if let Some(extra) = extra {
         if C::BITS_PER_SAMPLE.len() == 1 {
             // The Gray colortypes omit the alpha slot. Add it to the sample layout.
             image
                 .extra_samples(&[extra])
-                .map_err(|error| at!(TiffError::from(error)))?;
+                .map_err(|error| at!(TiffError::from_tiff(error)))?;
         } else {
             // The RGBA colortypes already count all four samples and predict with
             // a four-sample stride. Label the existing fourth slot.
             image
                 .encoder()
                 .write_tag(Tag::ExtraSamples, extra.to_u16())
-                .map_err(|error| at!(TiffError::from(error)))?;
+                .map_err(|error| at!(TiffError::from_tiff(error)))?;
         }
     }
     Ok(image)
@@ -694,7 +697,7 @@ where
 {
     image_with_extras::<_, _, C>(enc, width, height, Some(alpha))?
         .write_data(samples)
-        .map_err(|error| at!(TiffError::from(error)))
+        .map_err(|error| at!(TiffError::from_tiff(error)))
 }
 
 /// Resolved sub-IFD pointers + IFD0 entries produced by decomposing the EXIF
@@ -864,13 +867,13 @@ where
         if let Some(xmp) = meta.xmp.as_deref() {
             // XMP is carried in tag 700 as a byte (UNDEFINED/BYTE) array.
             dir.write_tag(Tag::Unknown(700), xmp)
-                .map_err(|e| at!(TiffError::from(e)))?;
+                .map_err(|e| at!(TiffError::from_tiff(e)))?;
         }
         if let Some(orient) = meta.orientation
             && orient != 0
         {
             dir.write_tag(Tag::Orientation, orient)
-                .map_err(|e| at!(TiffError::from(e)))?;
+                .map_err(|e| at!(TiffError::from_tiff(e)))?;
         }
         // The blob's IFD0 descriptive tags (Make/Model/Copyright/DateTime/…)
         // belong in the output IFD0, alongside the structural tags above.
@@ -878,19 +881,19 @@ where
             write_exif_entry(dir, entry)?;
         }
         if let Some(off) = subs.exif_offset {
-            let off = K::convert_offset(off).map_err(|e| at!(TiffError::from(e)))?;
+            let off = K::convert_offset(off).map_err(|e| at!(TiffError::from_tiff(e)))?;
             dir.write_tag(Tag::ExifDirectory, off)
-                .map_err(|e| at!(TiffError::from(e)))?;
+                .map_err(|e| at!(TiffError::from_tiff(e)))?;
         }
         if let Some(off) = subs.gps_offset {
-            let off = K::convert_offset(off).map_err(|e| at!(TiffError::from(e)))?;
+            let off = K::convert_offset(off).map_err(|e| at!(TiffError::from_tiff(e)))?;
             dir.write_tag(Tag::GpsDirectory, off)
-                .map_err(|e| at!(TiffError::from(e)))?;
+                .map_err(|e| at!(TiffError::from_tiff(e)))?;
         }
     }
     image
         .write_data(samples)
-        .map_err(|e| at!(TiffError::from(e)))?;
+        .map_err(|e| at!(TiffError::from_tiff(e)))?;
     Ok(())
 }
 
@@ -1134,7 +1137,9 @@ fn write_sub_ifd<W: std::io::Write + std::io::Seek, K: tiff::encoder::TiffKind>(
         return Ok(None);
     }
 
-    let mut dir = enc.extra_directory().map_err(|e| at!(TiffError::from(e)))?;
+    let mut dir = enc
+        .extra_directory()
+        .map_err(|e| at!(TiffError::from_tiff(e)))?;
     let mut wrote_any = false;
     for entry in entries {
         if write_exif_entry(&mut dir, entry)? {
@@ -1151,7 +1156,7 @@ fn write_sub_ifd<W: std::io::Write + std::io::Seek, K: tiff::encoder::TiffKind>(
 
     let offset = dir
         .finish_with_offsets()
-        .map_err(|e| at!(TiffError::from(e)))?;
+        .map_err(|e| at!(TiffError::from_tiff(e)))?;
     // `offset.offset: K::OffsetType` is `u32`/`u64`; widen to `u64` for storage,
     // re-narrowed via `K::convert_offset` when written as an IFD0 pointer tag.
     Ok(Some(offset.offset.into()))
@@ -1217,7 +1222,7 @@ fn write_icc_profile<W: std::io::Write + std::io::Seek, K: tiff::encoder::TiffKi
     use tiff::tags::{Tag, Type};
     let entry = dir
         .write_entry_bytes(Type::UNDEFINED, icc)
-        .map_err(|e| at!(TiffError::from(e)))?;
+        .map_err(|e| at!(TiffError::from_tiff(e)))?;
     dir.extend_from(&[(Tag::IccProfile, entry)].into_iter().collect());
     Ok(())
 }
@@ -1248,7 +1253,7 @@ fn write_exif_entry<W: std::io::Write + std::io::Seek, K: tiff::encoder::TiffKin
                 out.push($read(&entry.bytes[k * step..k * step + step]));
             }
             dir.write_tag(tag, &out[..])
-                .map_err(|e| at!(TiffError::from(e)))?;
+                .map_err(|e| at!(TiffError::from_tiff(e)))?;
             true
         }};
     }
@@ -1296,7 +1301,7 @@ fn write_exif_entry<W: std::io::Write + std::io::Seek, K: tiff::encoder::TiffKin
                 return Ok(false);
             }
             dir.write_tag(tag, &entry.bytes[..n])
-                .map_err(|e| at!(TiffError::from(e)))?;
+                .map_err(|e| at!(TiffError::from_tiff(e)))?;
             true
         }
         // SBYTE.
@@ -1306,14 +1311,14 @@ fn write_exif_entry<W: std::io::Write + std::io::Seek, K: tiff::encoder::TiffKin
             }
             let out: Vec<i8> = entry.bytes[..n].iter().map(|&b| b as i8).collect();
             dir.write_tag(tag, &out[..])
-                .map_err(|e| at!(TiffError::from(e)))?;
+                .map_err(|e| at!(TiffError::from_tiff(e)))?;
             true
         }
         // ASCII → trim the trailing NUL(s) and write as a string.
         2 => {
             let s = ascii_from_bytes(&entry.bytes);
             dir.write_tag(tag, s.as_str())
-                .map_err(|e| at!(TiffError::from(e)))?;
+                .map_err(|e| at!(TiffError::from_tiff(e)))?;
             true
         }
         3 => write_scalar_list!(r_u16, u16),
@@ -1334,7 +1339,7 @@ fn write_exif_entry<W: std::io::Write + std::io::Seek, K: tiff::encoder::TiffKin
                 })
                 .collect();
             dir.write_tag(tag, &out[..])
-                .map_err(|e| at!(TiffError::from(e)))?;
+                .map_err(|e| at!(TiffError::from_tiff(e)))?;
             true
         }
         // SRATIONAL.
@@ -1349,7 +1354,7 @@ fn write_exif_entry<W: std::io::Write + std::io::Seek, K: tiff::encoder::TiffKin
                 })
                 .collect();
             dir.write_tag(tag, &out[..])
-                .map_err(|e| at!(TiffError::from(e)))?;
+                .map_err(|e| at!(TiffError::from_tiff(e)))?;
             true
         }
         _ => false,

@@ -1,11 +1,12 @@
 //! Assemble TIFF CCITT strips and tiles with the upstream fax decoder.
 
 #![allow(deprecated)] // Match the published tiff 0.11 decoder API.
+use crate::fax_backend::unified::{DecodeOptions, Decoder, Error};
+use crate::tiff;
+use crate::tiff::{decoder::DecodingResult, tags::Tag};
 use alloc::{format, vec::Vec};
 use enough::Stop;
-use fax::unified::{DecodeOptions, Decoder, Error};
 use std::io::{Read, Seek};
-use tiff::{decoder::DecodingResult, tags::Tag};
 use whereat::at;
 
 use crate::{Result, TiffDecodeConfig, TiffError, TiffInfo, alloc_util::vec_zeroed};
@@ -22,7 +23,7 @@ pub(crate) fn decode<R: Read + Seek>(
             "invalid CCITT strip or tile".into()
         ))
     };
-    if !matches!(info.color_type, tiff::ColorType::Gray(1)) {
+    if !matches!(info.color_type, crate::TiffColorType::Gray(1)) {
         return Err(at!(TiffError::UnsupportedFeature(
             "CCITT requires bilevel grayscale".into()
         )));
@@ -43,17 +44,17 @@ pub(crate) fn decode<R: Read + Seek>(
     };
     let offsets = tiff
         .get_tag_u64_vec(offset_tag)
-        .map_err(|err| at!(TiffError::from(err)))?;
+        .map_err(|err| at!(TiffError::from_tiff(err)))?;
     let lengths = tiff
         .get_tag_u64_vec(lengths_tag)
-        .map_err(|err| at!(TiffError::from(err)))?;
+        .map_err(|err| at!(TiffError::from_tiff(err)))?;
     if offsets.len() != total || lengths.len() != total {
         return Err(invalid());
     }
 
     let tag = |tiff: &mut tiff::decoder::Decoder<R>, tag| {
         tiff.find_tag_unsigned::<u32>(tag)
-            .map_err(|err| at!(TiffError::from(err)))
+            .map_err(|err| at!(TiffError::from_tiff(err)))
     };
     let msb = match tag(tiff, Tag::Unknown(266))?.unwrap_or(1) {
         1 => true,

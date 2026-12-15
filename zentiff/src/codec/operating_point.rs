@@ -1,5 +1,6 @@
 //! TIFF's lossless compression ladder and checked parameter resolver.
 
+use crate::tiff;
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::vec;

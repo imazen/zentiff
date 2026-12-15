@@ -1,5 +1,5 @@
-use crate::encoder::compression::*;
-use crate::error::TiffResult;
+use crate::tiff::encoder::compression::*;
+use crate::tiff::error::TiffResult;
 use std::io::{self, Seek, SeekFrom, Write};
 
 pub fn write_tiff_header<W: Write>(writer: &mut TiffWriter<W>) -> TiffResult<()> {
@@ -221,7 +221,7 @@ fn encoder_on_short_writes() {
     };
 
     let imgdata = vec![42u8; 100 * 100];
-    let mut data = crate::decoder::DecodingSampleBuffer::U8(vec![]);
+    let mut data = crate::tiff::decoder::DecodingSampleBuffer::U8(vec![]);
 
     for comp in [
         super::Compression::Uncompressed,
@@ -242,12 +242,12 @@ fn encoder_on_short_writes() {
 
         write.inner.set_position(0);
 
-        let mut tiff_reader = crate::decoder::Decoder::open(&mut write.inner).unwrap();
+        let mut tiff_reader = crate::tiff::decoder::Decoder::open(&mut write.inner).unwrap();
         tiff_reader.next_image().unwrap();
         let _layout = tiff_reader.read_image_to_buffer(&mut data).unwrap();
 
         assert!(
-            matches!(&data, crate::decoder::DecodingSampleBuffer::U8(v) if *v == imgdata),
+            matches!(&data, crate::tiff::decoder::DecodingSampleBuffer::U8(v) if *v == imgdata),
             "{data:?} @ {}",
             data.as_buffer(0).byte_len()
         );

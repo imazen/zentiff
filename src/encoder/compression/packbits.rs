@@ -1,4 +1,4 @@
-use crate::encoder::compression::*;
+use crate::tiff::encoder::compression::*;
 use std::io::{BufWriter, Error, ErrorKind};
 
 /// Compressor that uses the Packbits[^note] algorithm to compress bytes.
@@ -128,7 +128,7 @@ impl CompressionAlgorithm for Packbits {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::encoder::compression::tests::TEST_DATA;
+    use crate::tiff::encoder::compression::tests::TEST_DATA;
     use std::io::Cursor;
 
     #[test]

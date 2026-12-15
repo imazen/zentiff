@@ -4,6 +4,7 @@
 // them deprecated.
 #![allow(deprecated)]
 
+use crate::tiff;
 use enough::Unstoppable;
 use zenpixels::{AlphaMode, ChannelOrder, ColorSpace, PixelFormat, SampleLayout, SampleType};
 use zentiff::{TiffDecodeConfig, decode, probe};
@@ -267,7 +268,6 @@ fn descriptor_for_diag(ct: tiff::ColorType, is_float: bool) -> PixelFormat {
             (_, 1..=8) => PixelFormat::RGBA8_SRGB,
             _ => PixelFormat::RGBA16_SRGB,
         },
-        _ => PixelFormat::RGBA8_SRGB,
     }
 }
 

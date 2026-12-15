@@ -9,7 +9,7 @@
 //! boundary, and [`Header::chunk_stream`] turns it into a self-contained JPEG stream: the same
 //! tables and scan header, with the frame height of the chunk.
 
-use crate::{TiffError, TiffFormatError, TiffResult};
+use crate::tiff::{TiffError, TiffFormatError, TiffResult};
 use std::io::{Read, Seek, SeekFrom};
 
 const SOI: u8 = 0xD8;

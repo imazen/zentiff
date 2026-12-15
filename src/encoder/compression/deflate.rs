@@ -1,4 +1,4 @@
-use crate::encoder::compression::*;
+use crate::tiff::encoder::compression::*;
 use flate2::{write::ZlibEncoder, Compression as FlateCompression};
 
 /// The level of compression used by the Deflate algorithm.
@@ -57,7 +57,7 @@ impl CompressionAlgorithm for Deflate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::encoder::compression::tests::TEST_DATA;
+    use crate::tiff::encoder::compression::tests::TEST_DATA;
     use std::io::Cursor;
 
     #[test]

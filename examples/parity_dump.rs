@@ -6,6 +6,10 @@
 //! `<out-prefix>.<n>.raw` (`read_image_bytes` output: native-endian samples, planes one after
 //! another) for image n = 0, 1, ...
 
+#![forbid(unsafe_code)]
+
+include!("../zentiff/src/backends.rs");
+
 use std::fs::File;
 use std::io::{BufReader, Write};
 use tiff::decoder::Decoder;

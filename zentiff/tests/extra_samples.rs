@@ -1,3 +1,4 @@
+use crate::tiff;
 use std::io::Cursor;
 
 use enough::Unstoppable;

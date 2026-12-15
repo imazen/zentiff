@@ -1,6 +1,6 @@
 use std::io::{self, Cursor, Read, Seek};
 
-use crate::{
+use crate::tiff::{
     decoder::{ifd::Entry, stream::EndianReader, ValueReader},
     tags::{ByteOrder, IfdPointer, Type},
     TiffResult,
@@ -221,11 +221,11 @@ impl<R: Read + Seek> Seek for EntryBytesReader<'_, R> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{decoder::Decoder, encoder, tags};
+    use crate::tiff::{decoder::Decoder, encoder, tags};
     use std::io::{Read as _, Seek as _, SeekFrom};
 
     #[test]
-    fn can_seek_tag_bytes() -> Result<(), crate::error::TiffError> {
+    fn can_seek_tag_bytes() -> Result<(), crate::tiff::error::TiffError> {
         let file = std::fs::File::open(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/images/int8_rgb.tif"
@@ -235,7 +235,7 @@ mod tests {
         let mut decoder = Decoder::open(file).unwrap();
         decoder.next_directory().unwrap();
 
-        let mut buffer = crate::tags::ValueBuffer::default();
+        let mut buffer = crate::tiff::tags::ValueBuffer::default();
 
         decoder
             .current_ifd()
@@ -268,7 +268,7 @@ mod tests {
 
     #[test]
     #[allow(clippy::seek_from_current)] // We want to test that functionality.
-    fn seek_from_end() -> Result<(), crate::error::TiffError> {
+    fn seek_from_end() -> Result<(), crate::tiff::error::TiffError> {
         const ARTIST: &str = "99 little bugs in the code";
 
         let data = {
@@ -324,7 +324,7 @@ mod tests {
 
     /// Check that the reader from an `offset` field also works.
     #[test]
-    fn read_from_offset() -> Result<(), crate::error::TiffError> {
+    fn read_from_offset() -> Result<(), crate::tiff::error::TiffError> {
         let data = {
             let mut data = std::io::Cursor::new(vec![]);
             let mut encoder = encoder::TiffEncoder::new(&mut data)?;

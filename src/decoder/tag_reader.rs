@@ -1,6 +1,6 @@
 use std::io::{Read, Seek};
 
-use crate::{
+use crate::tiff::{
     tags::{Tag, ValueBuffer},
     Directory, TiffError, TiffFormatError, TiffResult,
 };

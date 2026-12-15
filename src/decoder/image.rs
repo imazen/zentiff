@@ -3,11 +3,11 @@ use super::stream::PackBitsReader;
 use super::tag_reader::TagReader;
 use super::ChunkType;
 use super::{predict_f16, predict_f32, predict_f64, ValueReader};
-use crate::tags::{
+use crate::tiff::tags::{
     ByteOrder, CompressionMethod, ExtraSamples, PhotometricInterpretation, PlanarConfiguration,
     Predictor, SampleFormat, Tag,
 };
-use crate::{
+use crate::tiff::{
     ColorType, Directory, TiffError, TiffFormatError, TiffResult, TiffUnsupportedError, UsageError,
 };
 
@@ -2103,7 +2103,7 @@ impl PlaneLayout {
             .iter()
             .enumerate()
             // Find the first plane that would not fit completely at its offset.
-            .skip_while(|(_, &offset)| last_plane_start >= Some(offset))
+            .skip_while(|(_, offset)| last_plane_start >= Some(**offset))
             .nth(0)
             // If all planes fit, use all of them.
             .map_or(self.plane_offsets.len(), |(idx, _)| idx);

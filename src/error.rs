@@ -4,12 +4,12 @@ use std::string;
 
 use quick_error::quick_error;
 
-use crate::decoder::ChunkType;
-use crate::tags::Type;
-use crate::tags::{
+use crate::tiff::decoder::ChunkType;
+use crate::tiff::tags::Type;
+use crate::tiff::tags::{
     CompressionMethod, PhotometricInterpretation, PlanarConfiguration, SampleFormat, Tag,
 };
-use crate::ColorType;
+use crate::tiff::ColorType;
 
 quick_error! {
     /// Tiff error kinds.

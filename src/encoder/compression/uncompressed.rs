@@ -1,4 +1,4 @@
-use crate::encoder::compression::*;
+use crate::tiff::encoder::compression::*;
 
 /// The default algorithm which does not compress at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -21,7 +21,7 @@ impl CompressionAlgorithm for Uncompressed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::encoder::compression::tests::TEST_DATA;
+    use crate::tiff::encoder::compression::tests::TEST_DATA;
     use std::io::Cursor;
 
     #[test]

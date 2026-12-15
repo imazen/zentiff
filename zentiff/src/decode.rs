@@ -1,18 +1,15 @@
 //! TIFF decoding and probing.
 
-// zentiff builds against crates.io tiff 0.11.3 and, inside this workspace,
-// against the lilith/image-tiff fork, which carries upstream's 0.12-dev API.
-// The replacements the fork's deprecations suggest (`Decoder::open`,
-// `current_ifd`, `DecodingSampleBuffer`) do not exist in 0.11.3, so the
-// 0.11.3 names stay until a tiff release carries both.
+// The pinned backend provides the compatibility names used below.
 #![allow(deprecated)]
 
+use crate::tiff;
+use crate::tiff::decoder::ifd::Value;
+use crate::tiff::tags::Tag;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use enough::Stop;
-use tiff::decoder::ifd::Value;
-use tiff::tags::Tag;
 use whereat::at;
 use zenpixels::{
     AlphaMode, ChannelOrder, ColorOrigin, ColorSpace, IccColorSpace, PixelBuf, PixelFormat,
@@ -22,6 +19,97 @@ use zenpixels::{
 use crate::alloc_util::{AllocPref, vec_with_capacity, vec_zeroed};
 
 use crate::error::{Result, TiffError};
+
+/// An enumeration over supported color types and their bit depths
+#[derive(Copy, PartialEq, Eq, Debug, Clone, Hash)]
+#[non_exhaustive]
+pub enum TiffColorType {
+    /// Pixel is grayscale
+    Gray(u8),
+
+    /// Pixel contains R, G and B channels
+    RGB(u8),
+
+    /// Pixel is an index into a color palette
+    Palette(u8),
+
+    /// Pixel is grayscale with an alpha channel
+    GrayA(u8),
+
+    /// Pixel is RGB with an alpha channel
+    RGBA(u8),
+
+    /// Pixel is CMYK
+    CMYK(u8),
+
+    /// Pixel is CMYK with an alpha channel
+    CMYKA(u8),
+
+    /// Pixel is YCbCr
+    YCbCr(u8),
+
+    /// Pixel is CIE L*a*b* (ICC LAb)
+    Lab(u8),
+
+    /// Pixel has multiple bands/channels
+    Multiband { bit_depth: u8, num_samples: u16 },
+}
+impl TiffColorType {
+    /// The number of bits used to store each sample.
+    pub fn bit_depth(&self) -> u8 {
+        match *self {
+            TiffColorType::Gray(b)
+            | TiffColorType::RGB(b)
+            | TiffColorType::Palette(b)
+            | TiffColorType::GrayA(b)
+            | TiffColorType::RGBA(b)
+            | TiffColorType::CMYK(b)
+            | TiffColorType::CMYKA(b)
+            | TiffColorType::YCbCr(b)
+            | TiffColorType::Lab(b)
+            | TiffColorType::Multiband { bit_depth: b, .. } => b,
+        }
+    }
+
+    /// The number of samples in each representation of a single color.
+    pub fn num_samples(&self) -> u16 {
+        match *self {
+            TiffColorType::Gray(_) => 1,
+            TiffColorType::RGB(_) => 3,
+            TiffColorType::Palette(_) => 1,
+            TiffColorType::GrayA(_) => 2,
+            TiffColorType::RGBA(_) => 4,
+            TiffColorType::CMYK(_) => 4,
+            TiffColorType::CMYKA(_) => 5,
+            TiffColorType::YCbCr(_) => 3,
+            TiffColorType::Lab(_) => 3,
+            TiffColorType::Multiband { num_samples, .. } => num_samples,
+        }
+    }
+}
+
+impl TiffColorType {
+    fn from_tiff(color: tiff::ColorType) -> Self {
+        match color {
+            tiff::ColorType::Gray(bits) => Self::Gray(bits),
+            tiff::ColorType::RGB(bits) => Self::RGB(bits),
+            tiff::ColorType::Palette(bits) => Self::Palette(bits),
+            tiff::ColorType::GrayA(bits) => Self::GrayA(bits),
+            tiff::ColorType::RGBA(bits) => Self::RGBA(bits),
+            tiff::ColorType::CMYK(bits) => Self::CMYK(bits),
+            tiff::ColorType::CMYKA(bits) => Self::CMYKA(bits),
+            tiff::ColorType::YCbCr(bits) => Self::YCbCr(bits),
+            tiff::ColorType::Lab(bits) => Self::Lab(bits),
+            tiff::ColorType::Multiband {
+                bit_depth,
+                num_samples,
+            } => Self::Multiband {
+                bit_depth,
+                num_samples,
+            },
+        }
+    }
+}
 
 /// TIFF image metadata from decoding.
 #[derive(Clone, Debug)]
@@ -36,7 +124,7 @@ pub struct TiffInfo {
     /// Bits per channel in the source.
     pub bit_depth: u8,
     /// Source color type from the TIFF decoder.
-    pub color_type: tiff::ColorType,
+    pub color_type: TiffColorType,
     /// Whether the source uses floating-point samples.
     pub is_float: bool,
     /// Whether the source uses signed integer samples.
@@ -780,10 +868,16 @@ pub fn probe(data: &[u8]) -> Result<TiffInfo> {
         // limits: image-tiff's IFD-value / intermediate-buffer caps must apply
         // to metadata reads on untrusted input too (zenextras#3).
         let mut decoder = tiff::decoder::Decoder::new(cursor)
-            .map_err(|e| at!(TiffError::from(e)))?
+            .map_err(|e| at!(TiffError::from_tiff(e)))?
             .with_limits(derive_tiff_limits(&TiffDecodeConfig::default()));
-        let (width, height) = decoder.dimensions().map_err(|e| at!(TiffError::from(e)))?;
-        let color_type = decoder.colortype().map_err(|e| at!(TiffError::from(e)))?;
+        let (width, height) = decoder
+            .dimensions()
+            .map_err(|e| at!(TiffError::from_tiff(e)))?;
+        let color_type = TiffColorType::from_tiff(
+            decoder
+                .colortype()
+                .map_err(|e| at!(TiffError::from_tiff(e)))?,
+        );
 
         let mut info = TiffInfo {
             width,
@@ -883,14 +977,20 @@ pub(crate) fn decode_selected(
             first_ifd,
         };
         let mut decoder = tiff::decoder::Decoder::new(cursor)
-            .map_err(|e| at!(TiffError::from(e)))?
+            .map_err(|e| at!(TiffError::from_tiff(e)))?
             // Bound image-tiff's intermediate/decoding-buffer allocations so
             // an inflated strip/tile count can't allocate large intermediates
             // under our pixel/memory cap.
             .with_limits(limits);
-        let (width, height) = decoder.dimensions().map_err(|e| at!(TiffError::from(e)))?;
-        let color_type = decoder.colortype().map_err(|e| at!(TiffError::from(e)))?;
-        if matches!(color_type, tiff::ColorType::Lab(_)) {
+        let (width, height) = decoder
+            .dimensions()
+            .map_err(|e| at!(TiffError::from_tiff(e)))?;
+        let color_type = TiffColorType::from_tiff(
+            decoder
+                .colortype()
+                .map_err(|e| at!(TiffError::from_tiff(e)))?,
+        );
+        if matches!(color_type, TiffColorType::Lab(_)) {
             // image-tiff returns the L*a*b* samples as stored; there is no
             // conversion to RGB here, and passing them on as RGB would be
             // wrong colors.
@@ -963,7 +1063,7 @@ pub(crate) fn decode_selected(
         // YCbCr samples from image-tiff need converting; zenjpeg already returned RGB, so its
         // pages never read YCbCrCoefficients / ReferenceBlackWhite.
         let ycbcr = match color_type {
-            tiff::ColorType::YCbCr(bits) if jpeg.is_none() => {
+            TiffColorType::YCbCr(bits) if jpeg.is_none() => {
                 Some(YCbCrToRgb::from_tags(&mut decoder, bits)?)
             }
             _ => None,
@@ -992,11 +1092,11 @@ pub(crate) fn decode_selected(
                 // (known bug).
                 let layout = decoder
                     .image_buffer_layout()
-                    .map_err(|e| at!(TiffError::from(e)))?;
+                    .map_err(|e| at!(TiffError::from_tiff(e)))?;
                 let mut result = tiff::decoder::DecodingResult::U8(Vec::new());
                 decoder
                     .read_image_to_buffer(&mut result)
-                    .map_err(|e| at!(TiffError::from(e)))?;
+                    .map_err(|e| at!(TiffError::from_tiff(e)))?;
                 (result, layout.planes)
             }
         };
@@ -1008,10 +1108,10 @@ pub(crate) fn decode_selected(
         #[cfg(feature = "_palette")]
         let color_map = decoder
             .find_tag(Tag::ColorMap)
-            .map_err(|e| at!(TiffError::from(e)))?
+            .map_err(|e| at!(TiffError::from_tiff(e)))?
             .map(|v| v.into_u16_vec())
             .transpose()
-            .map_err(|e| at!(TiffError::from(e)))?;
+            .map_err(|e| at!(TiffError::from_tiff(e)))?;
         #[cfg(not(feature = "_palette"))]
         let color_map: Option<Vec<u16>> = None;
 
@@ -1049,7 +1149,7 @@ pub(crate) fn decode_selected(
         ycbcr.convert(&mut result)?;
     }
 
-    if info.extra_samples == [1] && matches!(color_type, tiff::ColorType::CMYKA(_)) {
+    if info.extra_samples == [1] && matches!(color_type, TiffColorType::CMYKA(_)) {
         // The CMYK-to-RGB conversion assumes unassociated ink values.
         return Err(at!(TiffError::UnsupportedFeature(
             "CMYK with associated (premultiplied) alpha".into()
@@ -1214,7 +1314,7 @@ fn rationals<R: std::io::Read + std::io::Seek>(
     }
     let value = decoder
         .find_tag(Tag::Unknown(tag))
-        .map_err(|e| at!(TiffError::from(e)))?;
+        .map_err(|e| at!(TiffError::from_tiff(e)))?;
     Ok(value.and_then(|v| match &v {
         Value::List(items) => items.iter().map(one).collect(),
         single => one(single).map(|x| vec![x]),
@@ -1245,19 +1345,19 @@ const DECODE_SCRATCH_BYTES: u64 = 1 << 19;
 /// zero-copy cast) → ~1× output. Every other path — CMYK→RGBA, palette→RGB,
 /// 16-bit/float widening, sub-byte unpack — allocates a fresh converted output
 /// while image-tiff's source buffer is still live → ~2× output.
-fn decode_peak_factor(ct: tiff::ColorType) -> u64 {
-    use tiff::ColorType::{Gray, GrayA, RGB, RGBA};
+fn decode_peak_factor(ct: TiffColorType) -> u64 {
+    use self::TiffColorType::{Gray, GrayA, RGB, RGBA};
     match ct {
         Gray(8) | GrayA(8) | RGB(8) | RGBA(8) => 1,
         _ => 2,
     }
 }
 
-fn output_bytes_per_pixel(ct: tiff::ColorType) -> usize {
+fn output_bytes_per_pixel(ct: TiffColorType) -> usize {
     let channels = match ct {
-        tiff::ColorType::CMYK(_) | tiff::ColorType::CMYKA(_) => 4, // converted to RGBA
-        tiff::ColorType::Palette(_) => 3,                          // expanded to RGB
-        tiff::ColorType::Multiband { num_samples: 2, .. } => 2,    // GrayAlpha
+        TiffColorType::CMYK(_) | TiffColorType::CMYKA(_) => 4, // converted to RGBA
+        TiffColorType::Palette(_) => 3,                        // expanded to RGB
+        TiffColorType::Multiband { num_samples: 2, .. } => 2,  // GrayAlpha
         _ => ct.num_samples() as usize,
     };
     let bytes_per_channel = match ct.bit_depth() {
@@ -1292,21 +1392,22 @@ pub(crate) const fn pixel_spec(order: ChannelOrder, sample: SampleType) -> Pixel
     PixelFormat::new_const(SampleLayout::new(sample, order), color)
 }
 
-pub(crate) fn descriptor_for(ct: tiff::ColorType, is_float: bool) -> PixelFormat {
-    use tiff::ColorType;
+pub(crate) fn descriptor_for(ct: TiffColorType, is_float: bool) -> PixelFormat {
     let order = match ct {
-        ColorType::Gray(_) | ColorType::Multiband { num_samples: 1, .. } => ChannelOrder::Gray,
-        ColorType::GrayA(_) | ColorType::Multiband { num_samples: 2, .. } => {
+        TiffColorType::Gray(_) | TiffColorType::Multiband { num_samples: 1, .. } => {
+            ChannelOrder::Gray
+        }
+        TiffColorType::GrayA(_) | TiffColorType::Multiband { num_samples: 2, .. } => {
             ChannelOrder::GrayAlpha
         }
-        ColorType::RGB(_)
-        | ColorType::YCbCr(_)
-        | ColorType::Palette(_)
-        | ColorType::Multiband { num_samples: 3, .. } => ChannelOrder::Rgb,
+        TiffColorType::RGB(_)
+        | TiffColorType::YCbCr(_)
+        | TiffColorType::Palette(_)
+        | TiffColorType::Multiband { num_samples: 3, .. } => ChannelOrder::Rgb,
         _ => ChannelOrder::Rgba,
     };
     let sample = match ct {
-        ColorType::Palette(_) => SampleType::U8,
+        TiffColorType::Palette(_) => SampleType::U8,
         _ if ct.bit_depth() <= 8 => SampleType::U8,
         _ if is_float => SampleType::F32,
         _ => SampleType::U16,
@@ -1349,7 +1450,7 @@ pub(crate) fn descriptor_for_info(info: &TiffInfo) -> Result<PixelFormat> {
                 layout.order().is_rgb_family()
                     && !matches!(
                         info.color_type,
-                        tiff::ColorType::CMYK(_) | tiff::ColorType::CMYKA(_)
+                        TiffColorType::CMYK(_) | TiffColorType::CMYKA(_)
                     )
             }
             _ => false,
@@ -1393,21 +1494,21 @@ fn convert_to_pixel_buffer(
     let descriptor = descriptor_for_info(info)?;
     match color_type {
         #[cfg(feature = "_palette")]
-        tiff::ColorType::Palette(bits) => {
+        TiffColorType::Palette(bits) => {
             let map = color_map
                 .ok_or_else(|| at!(TiffError::Decode("palette image missing color map".into())))?;
             expand_palette(width, height, bits, result, map, alloc_pref)
         }
         #[cfg(not(feature = "_palette"))]
-        tiff::ColorType::Palette(_) => Err(at!(TiffError::UnsupportedFeature(
+        TiffColorType::Palette(_) => Err(at!(TiffError::UnsupportedFeature(
             "palette TIFF decoding requires the `_palette` feature \
                  (blocked on tiff crate 0.12+ release)"
                 .into(),
         ))),
-        tiff::ColorType::CMYK(_) => {
+        TiffColorType::CMYK(_) => {
             convert_cmyk(width, height, color_type, result, false, alloc_pref)
         }
-        tiff::ColorType::CMYKA(_) => {
+        TiffColorType::CMYKA(_) => {
             convert_cmyk(width, height, color_type, result, true, alloc_pref)
         }
         _ => result_to_buffer(width, height, color_type, result, descriptor, alloc_pref),
@@ -1511,7 +1612,7 @@ fn interleave_planes(
     width: u32,
     height: u32,
     num_planes: usize,
-    _color_type: tiff::ColorType,
+    _color_type: TiffColorType,
     alloc_pref: AllocPref,
 ) -> Result<tiff::decoder::DecodingResult> {
     use tiff::decoder::DecodingResult as DR;
@@ -1600,7 +1701,7 @@ fn interleave_planes(
 fn result_to_buffer(
     width: u32,
     height: u32,
-    color_type: tiff::ColorType,
+    color_type: TiffColorType,
     result: tiff::decoder::DecodingResult,
     descriptor: PixelFormat,
     alloc_pref: AllocPref,
@@ -1645,7 +1746,7 @@ fn result_to_buffer(
     }
 
     // Handle Multiband channel count mismatch (e.g., 5-channel source → 4-channel RGBA)
-    let needs_channel_adjust = matches!(color_type, tiff::ColorType::Multiband { .. })
+    let needs_channel_adjust = matches!(color_type, TiffColorType::Multiband { .. })
         && (src_channels as usize) != target_channels;
 
     match (result, target_ct) {
@@ -1881,7 +1982,7 @@ fn expand_channels(
 fn convert_cmyk(
     width: u32,
     height: u32,
-    _color_type: tiff::ColorType,
+    _color_type: TiffColorType,
     result: tiff::decoder::DecodingResult,
     has_alpha: bool,
     alloc_pref: AllocPref,
@@ -2167,41 +2268,41 @@ mod tests {
 
     #[test]
     fn descriptor_for_gray8() {
-        let d = descriptor_for(tiff::ColorType::Gray(8), false);
+        let d = descriptor_for(TiffColorType::Gray(8), false);
         assert_eq!(d.layout().sample(), SampleType::U8);
         assert_eq!(d.layout().order(), ChannelOrder::Gray);
     }
 
     #[test]
     fn descriptor_for_rgb16() {
-        let d = descriptor_for(tiff::ColorType::RGB(16), false);
+        let d = descriptor_for(TiffColorType::RGB(16), false);
         assert_eq!(d.layout().sample(), SampleType::U16);
         assert_eq!(d.layout().order(), ChannelOrder::Rgb);
     }
 
     #[test]
     fn descriptor_for_rgba_float() {
-        let d = descriptor_for(tiff::ColorType::RGBA(32), true);
+        let d = descriptor_for(TiffColorType::RGBA(32), true);
         assert_eq!(d.layout().sample(), SampleType::F32);
         assert_eq!(d.layout().order(), ChannelOrder::Rgba);
     }
 
     #[test]
     fn descriptor_for_cmyk() {
-        let d = descriptor_for(tiff::ColorType::CMYK(8), false);
+        let d = descriptor_for(TiffColorType::CMYK(8), false);
         assert_eq!(d.layout().order(), ChannelOrder::Rgba);
     }
 
     #[test]
     fn descriptor_for_palette() {
-        let d = descriptor_for(tiff::ColorType::Palette(8), false);
+        let d = descriptor_for(TiffColorType::Palette(8), false);
         assert_eq!(d, pixel_spec(ChannelOrder::Rgb, SampleType::U8));
     }
 
     #[test]
     fn descriptor_for_multiband_2ch() {
         let d = descriptor_for(
-            tiff::ColorType::Multiband {
+            TiffColorType::Multiband {
                 bit_depth: 8,
                 num_samples: 2,
             },
@@ -2272,7 +2373,7 @@ mod tests {
 
     #[test]
     fn decode_peak_factor_one_for_8bit_interleaved() {
-        use tiff::ColorType::{Gray, GrayA, RGB, RGBA};
+        use self::TiffColorType::{Gray, GrayA, RGB, RGBA};
         // image-tiff's U8 buffer is moved into the output — measured ~1× (2026-06-23).
         for ct in [Gray(8), GrayA(8), RGB(8), RGBA(8)] {
             assert_eq!(decode_peak_factor(ct), 1, "{ct:?} should move (1x)");
@@ -2281,7 +2382,7 @@ mod tests {
 
     #[test]
     fn decode_peak_factor_two_for_conversions() {
-        use tiff::ColorType::{CMYK, Gray, RGB};
+        use self::TiffColorType::{CMYK, Gray, RGB};
         // CMYK→RGBA, 16-bit widening, sub-byte unpack hold source + dest — measured ~2×.
         for ct in [CMYK(8), RGB(16), Gray(16), Gray(1)] {
             assert_eq!(decode_peak_factor(ct), 2, "{ct:?} should convert (2x)");

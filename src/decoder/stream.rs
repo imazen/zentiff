@@ -1,9 +1,12 @@
 //! All IO functionality needed for TIFF decoding
+
+#[cfg(feature = "fax")]
+use crate::fax_backend as fax34;
 #[cfg(feature = "webp")]
 use std::io::Cursor;
 use std::io::{self, BufRead, BufReader, Read, Seek, Take};
 
-pub use crate::tags::ByteOrder;
+pub use crate::tiff::tags::ByteOrder;
 
 /// Reader that is aware of the byte order.
 #[derive(Debug)]
@@ -314,7 +317,7 @@ impl<R: Read> Group4Reader<R> {
         reader: R,
         compressed_length: u64,
         fill_order: u16,
-    ) -> crate::TiffResult<Self> {
+    ) -> crate::tiff::TiffResult<Self> {
         let (width, height) = dimensions;
 
         Ok(Self {
@@ -481,15 +484,15 @@ impl Group3Reader {
         fill_order: u16,
         scheme: CcittScheme,
         limits: &super::Limits,
-    ) -> crate::TiffResult<Self> {
+    ) -> crate::tiff::TiffResult<Self> {
         let (width, height) = dimensions;
 
         if let CcittScheme::Group3 { options } = scheme {
             // Uncompressed mode needs the T.4 extension codes, which are not implemented.
             if options & 0b10 != 0 {
-                return Err(crate::TiffError::UnsupportedError(
-                    crate::TiffUnsupportedError::UnsupportedCompressionMethod(
-                        crate::tags::CompressionMethod::Fax3,
+                return Err(crate::tiff::TiffError::UnsupportedError(
+                    crate::tiff::TiffUnsupportedError::UnsupportedCompressionMethod(
+                        crate::tiff::tags::CompressionMethod::Fax3,
                     ),
                 ));
             }
@@ -499,9 +502,9 @@ impl Group3Reader {
         // bound against `intermediate_buffer_size` so an attacker-controlled
         // strip byte count cannot trigger an unbounded allocation here.
         let compressed_len_usize =
-            usize::try_from(compressed_length).map_err(|_| crate::TiffError::LimitsExceeded)?;
+            usize::try_from(compressed_length).map_err(|_| crate::tiff::TiffError::LimitsExceeded)?;
         if compressed_len_usize > limits.intermediate_buffer_size {
-            return Err(crate::TiffError::LimitsExceeded);
+            return Err(crate::tiff::TiffError::LimitsExceeded);
         }
 
         // Buffer all compressed data and apply FillOrder bit reversal
@@ -871,11 +874,11 @@ impl ThunderScanReader {
         compressed_length: u64,
         width: u32,
         limits: &super::Limits,
-    ) -> crate::TiffResult<Self> {
+    ) -> crate::tiff::TiffResult<Self> {
         let len =
-            usize::try_from(compressed_length).map_err(|_| crate::TiffError::LimitsExceeded)?;
+            usize::try_from(compressed_length).map_err(|_| crate::tiff::TiffError::LimitsExceeded)?;
         if len > limits.intermediate_buffer_size {
-            return Err(crate::TiffError::LimitsExceeded);
+            return Err(crate::tiff::TiffError::LimitsExceeded);
         }
         let mut data = vec![0u8; len];
         reader.take(compressed_length).read_exact(&mut data)?;
@@ -998,7 +1001,7 @@ impl WebPReader {
         compressed_length: u64,
         samples: u16,
         limits: &super::Limits,
-    ) -> crate::TiffResult<Self> {
+    ) -> crate::tiff::TiffResult<Self> {
         let mut decoder =
             image_webp::WebPDecoder::new(io::BufReader::new(reader.take(compressed_length)))
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -1018,19 +1021,19 @@ impl WebPReader {
         let (width, height) = decoder.dimensions();
         let pixels = (width as usize)
             .checked_mul(height as usize)
-            .ok_or(crate::TiffError::LimitsExceeded)?;
+            .ok_or(crate::tiff::TiffError::LimitsExceeded)?;
         let decoded_bpp = if decoder.has_alpha() { 4usize } else { 3usize };
         let decoded_bytes = pixels
             .checked_mul(decoded_bpp)
-            .ok_or(crate::TiffError::LimitsExceeded)?;
+            .ok_or(crate::tiff::TiffError::LimitsExceeded)?;
         let output_bytes = pixels
             .checked_mul(samples as usize)
-            .ok_or(crate::TiffError::LimitsExceeded)?;
+            .ok_or(crate::tiff::TiffError::LimitsExceeded)?;
 
         if decoded_bytes > limits.intermediate_buffer_size
             || output_bytes > limits.decoding_buffer_size
         {
-            return Err(crate::TiffError::LimitsExceeded);
+            return Err(crate::tiff::TiffError::LimitsExceeded);
         }
 
         // Defensive contract check: WebPDecoder::read_image rejects buffers whose
@@ -1107,7 +1110,7 @@ mod test {
             &limits,
         );
         match result {
-            Err(crate::TiffError::LimitsExceeded) => {}
+            Err(crate::tiff::TiffError::LimitsExceeded) => {}
             Err(other) => panic!("expected LimitsExceeded, got {other:?}"),
             Ok(_) => panic!("oversized compressed_length must be rejected"),
         }
@@ -1131,7 +1134,7 @@ mod test {
             &limits,
         );
         match result {
-            Err(crate::TiffError::LimitsExceeded) => {}
+            Err(crate::tiff::TiffError::LimitsExceeded) => {}
             Err(other) => panic!("expected LimitsExceeded, got {other:?}"),
             Ok(_) => panic!("u64::MAX compressed_length must be rejected"),
         }

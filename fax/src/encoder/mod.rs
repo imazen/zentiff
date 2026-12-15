@@ -13,7 +13,7 @@
 //!   ([`Group4Encoder::encode_pels`]).
 //! - Full container controls: `black_is_1`, `end_of_block`,
 //!   `rows_are_byte_aligned`, `msb_first` (`FillOrder`), and cooperative
-//!   cancellation via [`StopCheck`](crate::unified::StopCheck).
+//!   cancellation via [`StopCheck`](crate::fax_backend::unified::StopCheck).
 //!
 //! The legacy [`Encoder`] over [`BitWriter`] remains available for backwards
 //! compatibility.
@@ -26,7 +26,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::mem;
 
-use crate::{
+use crate::fax_backend::{
     maps::{black, white, EDFB_HALF},
     BitWriter, Bits, Color,
 };
@@ -255,9 +255,9 @@ impl<W: BitWriter> Encoder<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::maps::mode::{self, Mode};
-    use crate::unified::{DecodeOptions, Decoder};
-    use crate::VecWriter;
+    use crate::fax_backend::maps::mode::{self, Mode};
+    use crate::fax_backend::unified::{DecodeOptions, Decoder};
+    use crate::fax_backend::VecWriter;
 
     #[test]
     fn encoder_lut_tables_match_maps() {

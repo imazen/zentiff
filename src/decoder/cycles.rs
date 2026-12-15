@@ -1,4 +1,4 @@
-use crate::{tags::IfdPointer, TiffError, TiffFormatError};
+use crate::tiff::{tags::IfdPointer, TiffError, TiffFormatError};
 use std::collections::HashMap;
 
 /// The IFD structure of a TIFF file should be limited to a forest of entries, and a tree when we

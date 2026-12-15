@@ -3,6 +3,7 @@
 //! Integration tests for zentiff's zencodec trait implementation.
 //! Tests resource limits, roundtrips, and corpus decoding via the trait API.
 
+use crate::tiff;
 use std::borrow::Cow;
 
 use zencodec::decode::{Decode, DecodeJob, DecoderConfig};

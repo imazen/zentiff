@@ -1,4 +1,4 @@
-use crate::encoder::compression::*;
+use crate::tiff::encoder::compression::*;
 use weezl::encode::Encoder as LZWEncoder;
 
 /// The LZW algorithm used to compress image data in TIFF files.
@@ -25,7 +25,7 @@ impl CompressionAlgorithm for Lzw {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::encoder::compression::tests::TEST_DATA;
+    use crate::tiff::encoder::compression::tests::TEST_DATA;
     use std::io::Cursor;
 
     #[test]

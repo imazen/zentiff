@@ -5,8 +5,8 @@ use core::fmt;
 use core::iter::repeat;
 use core::mem;
 
-use crate::maps::{black, mode, white, Mode};
-use crate::{BitReader, ByteReader, Color, Transitions};
+use crate::fax_backend::maps::{black, mode, white, Mode};
+use crate::fax_backend::{BitReader, ByteReader, Color, Transitions};
 
 fn with_markup<D, R>(decoder: D, reader: &mut R) -> Option<u32>
 where
@@ -464,7 +464,7 @@ impl<'a> Line<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::maps::EDFB_HALF;
+    use crate::fax_backend::maps::EDFB_HALF;
 
     /// Fuzz artifact: 5 bytes that triggered checked_add overflow in G4
     /// horizontal mode before the fix. The overflow is now caught by
@@ -535,8 +535,8 @@ mod tests {
         let transitions = vec![3u32, 4];
         let width = 4u32;
         let input_pels: Vec<_> = super::pels(&transitions, width).collect();
-        let writer = crate::VecWriter::new();
-        let mut encoder = crate::encoder::Encoder::new(writer);
+        let writer = crate::fax_backend::VecWriter::new();
+        let mut encoder = crate::fax_backend::encoder::Encoder::new(writer);
         let _ = encoder.encode_line(input_pels.iter().copied(), width);
         let encoded = encoder.finish().unwrap().finish();
         let mut decoded = Vec::new();
@@ -568,8 +568,8 @@ mod tests {
             (100, vec![99]),
         ] {
             let input_pels: Vec<_> = super::pels(transitions, width).collect();
-            let writer = crate::VecWriter::new();
-            let mut encoder = crate::encoder::Encoder::new(writer);
+            let writer = crate::fax_backend::VecWriter::new();
+            let mut encoder = crate::fax_backend::encoder::Encoder::new(writer);
             let _ = encoder.encode_line(input_pels.iter().copied(), width);
             let encoded = encoder.finish().unwrap().finish();
             let mut decoded = Vec::new();
@@ -596,7 +596,7 @@ mod tests {
 
     #[test]
     fn g4_vertical_width_across_i32_boundary_and_u32_max() {
-        use crate::{BitWriter, VecWriter};
+        use crate::fax_backend::{BitWriter, VecWriter};
 
         // Cross the i32::MAX / 0x8000_0000 boundary in both directions:
         // row 0 computes 0x8000_0000 + (-1) = 0x7fff_ffff (used to wrap to
@@ -636,7 +636,7 @@ mod tests {
 
     #[test]
     fn g4_vertical_preserves_transitions_above_i32_max_width() {
-        use crate::{BitWriter, VecWriter};
+        use crate::fax_backend::{BitWriter, VecWriter};
 
         // Previously `self.width as i32` was negative for widths >= 0x8000_0000,
         // causing `a1_i32 > self.width as i32` to break on small coordinates.
@@ -662,7 +662,7 @@ mod tests {
 
     #[test]
     fn g4_vertical_rejects_non_monotonic_transition() {
-        use crate::{BitWriter, VecWriter};
+        use crate::fax_backend::{BitWriter, VecWriter};
 
         let width: u32 = 32;
         let mut w = VecWriter::new();
@@ -692,7 +692,7 @@ mod tests {
 
     #[test]
     fn g4_advance_clears_partial_transitions_after_error() {
-        use crate::{BitWriter, Bits, VecWriter};
+        use crate::fax_backend::{BitWriter, Bits, VecWriter};
 
         let mut w = VecWriter::new();
         w.write(mode::encode(Mode::Horizontal).unwrap()).unwrap();

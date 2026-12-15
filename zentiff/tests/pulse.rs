@@ -14,6 +14,7 @@
 //! - An unstopped pulse leaves the output byte-identical to the native API's.
 #![cfg(feature = "zencodec")]
 
+use crate::tiff;
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

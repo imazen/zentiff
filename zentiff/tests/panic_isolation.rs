@@ -26,7 +26,9 @@ use zentiff::{Compression, TiffDecodeConfig, TiffEncodeConfig, decode, encode, p
 /// fails; the contract this still verifies is that *neither* entry point
 /// unwinds/aborts — both return a `Result` — and that `decode` is `Err`.)
 fn read_fixture(rel: &str) -> Option<Vec<u8>> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("zentiff")
+        .join(rel);
     std::fs::read(path).ok()
 }
 

@@ -8,7 +8,7 @@
 //! and differential templates with the adaptive pixel (6.7) and the stripe, edge and marker
 //! rules (6.1.2, 6.2).
 
-use crate::{TiffError, TiffFormatError, TiffResult, TiffUnsupportedError};
+use crate::tiff::{TiffError, TiffFormatError, TiffResult, TiffUnsupportedError};
 
 /// T.82 Table 24: LSZ, NLPS, NMPS and SWITCH for each probability estimation state.
 const STATES: [(u16, u8, u8, u8); 113] = [
@@ -162,7 +162,7 @@ fn corrupt(message: &str) -> TiffError {
 
 fn unsupported() -> TiffError {
     TiffError::UnsupportedError(TiffUnsupportedError::UnsupportedCompressionMethod(
-        crate::tags::CompressionMethod::Unknown(34661),
+        crate::tiff::tags::CompressionMethod::Unknown(34661),
     ))
 }
 

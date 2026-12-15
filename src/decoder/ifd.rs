@@ -6,8 +6,8 @@ use std::mem;
 use std::str;
 
 use super::stream::{ByteOrder, EndianReader};
-use crate::tags::{IfdPointer, Tag, Type, ValueBuffer};
-use crate::{TiffError, TiffFormatError, TiffResult};
+use crate::tiff::tags::{IfdPointer, Tag, Type, ValueBuffer};
+use crate::tiff::{TiffError, TiffFormatError, TiffResult};
 
 use self::Value::{
     Ascii, Byte, Double, Float, Ifd, IfdBig, List, Rational, SRational, Short, Signed, SignedBig,

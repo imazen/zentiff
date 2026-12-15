@@ -1,4 +1,4 @@
-use crate::encoder::TiffValue;
+use crate::tiff::encoder::TiffValue;
 use core::fmt;
 
 macro_rules! tags {
@@ -235,12 +235,12 @@ impl Type {
         }
     }
 
-    pub(crate) fn value_bytes(&self, count: u64) -> Result<u64, crate::error::TiffError> {
+    pub(crate) fn value_bytes(&self, count: u64) -> Result<u64, crate::tiff::error::TiffError> {
         let tag_size = u64::from(self.byte_len());
 
         match count.checked_mul(tag_size) {
             Some(n) => Ok(n),
-            None => Err(crate::error::TiffError::LimitsExceeded),
+            None => Err(crate::tiff::error::TiffError::LimitsExceeded),
         }
     }
 

@@ -18,6 +18,7 @@
 
 #![cfg(feature = "zencodec")]
 
+use crate::tiff;
 use std::borrow::Cow;
 use std::io::Cursor;
 
