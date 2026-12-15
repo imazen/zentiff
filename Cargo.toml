@@ -5,7 +5,7 @@ edition = "2021"
 resolver = "2"
 
 # note: when changed, also update test runner in `.github/workflows/rust.yml`
-rust-version = "1.88.0"
+rust-version = "1.99.0"
 
 license = "MIT"
 description = "TIFF decoding and encoding library in pure Rust"
@@ -54,9 +54,19 @@ weezl = { version = "0.2.1", optional = true }
 zstd = { version = "0.14.3", optional = true }
 zrip-decode = { version = "0.8.11", features = ["paranoid"], optional = true }
 zune-jpeg = { version = "0.5.15", optional = true }
+# Fork: LZMA (Compression 34925, libtiff's xz container with a Delta filter). Not optional:
+# zenextras' zentiff selects tiff features by name and must still resolve against crates.io
+# tiff 0.11.3, which has no `lzma` feature. Without `optimization` the crate forbids unsafe code.
+lzma-rust2 = { version = "0.24.0", default-features = false, features = ["std", "xz"] }
+# Fork: LERC (Compression 34887), not optional for the same reason as lzma-rust2.
+lerc-rs = { version = "0.7.0", default-features = false, features = ["std"] }
 image-webp = {version = "0.2.4", optional = true }
 
 [dev-dependencies]
+# Encodes xz streams (with libtiff's Delta + LZMA2 filter chain) for the LZMA decode tests.
+lzma-rust2 = { version = "0.24.0", default-features = false, features = ["std", "xz", "encoder"] }
+# Encodes the JPEG streams the old-style JPEG tests split into TIFF tables and strips.
+jpeg-encoder = "0.7.1"
 criterion = "0.8.2"
 # Workspace standard for new benches (interleaved arms + paired statistics).
 zenbench = "0.1.7"

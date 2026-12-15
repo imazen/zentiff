@@ -532,3 +532,508 @@ fn predictor_with_dropped_extra_samples() {
         .collect();
     assert_eq!(decode_all_planes(file), expected);
 }
+
+/// ThunderScan (32809): raw pixels, 2-bit and 3-bit deltas and runs, including a run that starts
+/// on an odd pixel and ends on an odd count; a row without enough data is an error, as in libtiff.
+#[test]
+fn thunderscan() {
+    // Row 0: raw 5; deltas +1, -1, skip; deltas +3, -3; run of 2 -> 5 6 5 8 5 5 5.
+    // Row 1: raw 3; run of 4 (from an odd pixel); raw 9; raw 1 -> 3 3 3 3 3 9 1.
+    let data = vec![
+        0xc5,
+        0x40 | (1 << 4) | (3 << 2) | 2,
+        0x80 | (3 << 3) | 5,
+        0x02, //
+        0xc3,
+        0x04,
+        0xc9,
+        0xc1,
+    ];
+    let file = synth::image(7, 2, 4, 1, 32809)
+        .short(262, &[1])
+        .strips(vec![data.clone()])
+        .build();
+    assert_eq!(
+        decode_all_planes(file),
+        [0x56, 0x58, 0x55, 0x50, 0x33, 0x33, 0x39, 0x10]
+    );
+
+    let short = synth::image(7, 2, 4, 1, 32809)
+        .short(262, &[1])
+        .strips(vec![data[..6].to_vec()])
+        .build();
+    let mut decoder = Decoder::open(Cursor::new(short)).unwrap();
+    decoder.next_image().unwrap();
+    let mut buffer = vec![0u8; 8];
+    assert!(decoder.read_image_bytes(&mut buffer).is_err());
+}
+
+/// One xz stream with libtiff's filter chain: Delta at the sample size, then LZMA2, no check.
+fn xz(data: &[u8], delta: u32) -> Vec<u8> {
+    use std::io::Write;
+    let mut options = lzma_rust2::XzOptions::with_preset(6);
+    options.set_check_sum_type(lzma_rust2::CheckType::None);
+    options.prepend_pre_filter(lzma_rust2::FilterType::Delta, delta);
+    let mut writer = lzma_rust2::XzWriter::new(Vec::new(), options).unwrap();
+    writer.write_all(data).unwrap();
+    writer.finish().unwrap()
+}
+
+/// LZMA (34925) strips and tiles, 8- and 16-bit, with and without the horizontal predictor.
+#[test]
+fn lzma() {
+    let (width, height) = (29usize, 11usize);
+    let gray16: Vec<u16> = (0..width * height)
+        .map(|i| (i * 2311 % 65521) as u16)
+        .collect();
+    let bytes16: Vec<u8> = gray16.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let file = synth::image(width as u32, height as u32, 16, 1, 34925)
+        .short(262, &[1])
+        .long(278, &[4])
+        .strips(bytes16.chunks(width * 2 * 4).map(|s| xz(s, 2)).collect())
+        .build();
+    let expected: Vec<u8> = gray16.iter().flat_map(|v| v.to_ne_bytes()).collect();
+    assert_eq!(decode_all_planes(file), expected);
+
+    let rgb: Vec<u8> = (0..width * height * 3)
+        .map(|i| (i * 7 % 253) as u8)
+        .collect();
+    let tiles: Vec<Vec<u8>> = synth::tile_chunky(&rgb, width, height, 3, 16, 16)
+        .into_iter()
+        .map(|t| {
+            let predicted: Vec<u8> = t
+                .chunks(16 * 3)
+                .flat_map(|row| {
+                    (0..row.len()).map(move |i| {
+                        if i < 3 {
+                            row[i]
+                        } else {
+                            row[i].wrapping_sub(row[i - 3])
+                        }
+                    })
+                })
+                .collect();
+            xz(&predicted, 1)
+        })
+        .collect();
+    let file = synth::image(width as u32, height as u32, 8, 3, 34925)
+        .short(262, &[2])
+        .short(317, &[2])
+        .short(322, &[16])
+        .short(323, &[16])
+        .tiles(tiles)
+        .build();
+    assert_eq!(decode_all_planes(file), rgb);
+}
+
+/// One LERC blob holding `depth` interleaved samples per pixel in each of `bands` bands, with
+/// one validity mask per band (None: all valid).
+fn lerc_blob<T: lerc::Sample>(
+    width: usize,
+    height: usize,
+    depth: u32,
+    bands: u32,
+    data: &[T],
+    masks: Option<Vec<lerc::bitmask::BitMask>>,
+) -> Vec<u8> {
+    let masks = masks.unwrap_or_else(|| {
+        (0..bands)
+            .map(|_| lerc::bitmask::BitMask::all_valid(width * height))
+            .collect()
+    });
+    lerc::encode_borrowed(
+        width as u32,
+        height as u32,
+        depth,
+        bands,
+        data,
+        &masks,
+        None,
+        lerc::Precision::Lossless,
+    )
+    .unwrap()
+}
+
+/// LERC (34887) as libtiff writes and reads it: one band whose depth is the samples per chunk,
+/// optionally zlib-wrapped (LercParameters [4, 1]); float pixels the mask marks invalid read as
+/// NaN; float data stored one band per sample; 8-bit unassociated alpha carried as the mask.
+/// Checked against libtiff 4.7.2 on the parity matrix (`parity/`).
+#[test]
+#[cfg(feature = "deflate")]
+fn lerc() {
+    let (width, height) = (29usize, 11usize);
+
+    // u16 gray strips of 4 rows, plain and zlib-wrapped.
+    let gray16: Vec<u16> = (0..width * height)
+        .map(|i| (i * 2311 % 65521) as u16)
+        .collect();
+    let expected: Vec<u8> = gray16.iter().flat_map(|v| v.to_ne_bytes()).collect();
+    for wrapper in [0u32, 1] {
+        let strips = gray16
+            .chunks(width * 4)
+            .map(|rows| {
+                let blob = lerc_blob(width, rows.len() / width, 1, 1, rows, None);
+                if wrapper == 1 {
+                    synth::deflate(&blob)
+                } else {
+                    blob
+                }
+            })
+            .collect();
+        let file = synth::image(width as u32, height as u32, 16, 1, 34887)
+            .short(262, &[1])
+            .long(278, &[4])
+            .long(50674, &[4, wrapper])
+            .strips(strips)
+            .build();
+        assert_eq!(decode_all_planes(file), expected, "wrapper {wrapper}");
+    }
+
+    // f32 RGB tiles with invalid pixels, depth 3 in one band.
+    let tile = 16usize;
+    let rgb: Vec<f32> = (0..width * height * 3)
+        .map(|i| (i * 37 % 1009) as f32 / 7.0)
+        .collect();
+    let invalid = |x: usize, y: usize| (x + 2 * y).is_multiple_of(5);
+    let mut expected = rgb.clone();
+    for y in 0..height {
+        for x in 0..width {
+            if invalid(x, y) {
+                expected[(y * width + x) * 3..][..3].fill(f32::from_bits(0x7fc0_0000));
+            }
+        }
+    }
+    let expected: Vec<u8> = expected.iter().flat_map(|v| v.to_ne_bytes()).collect();
+    let rgb_bytes: Vec<u8> = rgb.iter().flat_map(|v| v.to_ne_bytes()).collect();
+    let tiles_of = |interleaved: bool| -> Vec<Vec<u8>> {
+        synth::tile_chunky(&rgb_bytes, width, height, 12, tile, tile)
+            .into_iter()
+            .enumerate()
+            .map(|(t, bytes)| {
+                let (tx, ty) = (
+                    t % width.div_ceil(tile) * tile,
+                    t / width.div_ceil(tile) * tile,
+                );
+                let values: Vec<f32> = bytes
+                    .chunks(4)
+                    .map(|b| f32::from_ne_bytes(b.try_into().unwrap()))
+                    .collect();
+                let mut mask = lerc::bitmask::BitMask::all_valid(tile * tile);
+                for k in 0..tile * tile {
+                    if invalid(tx + k % tile, ty + k / tile) {
+                        mask.set_invalid(k);
+                    }
+                }
+                if interleaved {
+                    lerc_blob(tile, tile, 3, 1, &values, Some(vec![mask]))
+                } else {
+                    let planes: Vec<f32> = (0..3)
+                        .flat_map(|s| values.iter().skip(s).step_by(3).copied())
+                        .collect();
+                    lerc_blob(tile, tile, 1, 3, &planes, Some(vec![mask; 3]))
+                }
+            })
+            .collect()
+    };
+    for interleaved in [true, false] {
+        let file = synth::image(width as u32, height as u32, 32, 3, 34887)
+            .short(262, &[2])
+            .short(339, &[3, 3, 3])
+            .short(322, &[tile as u16])
+            .short(323, &[tile as u16])
+            .long(50674, &[4, 0])
+            .tiles(tiles_of(interleaved))
+            .build();
+        assert_eq!(
+            decode_all_planes(file),
+            expected,
+            "interleaved {interleaved}"
+        );
+    }
+
+    // u8 RGBA with unassociated alpha: the blob holds RGB, the mask holds alpha != 0.
+    let rgba: Vec<u8> = (0..width * height * 4)
+        .map(|i| match i % 4 {
+            3 => {
+                if (i / 4) % 3 == 0 {
+                    0
+                } else {
+                    255
+                }
+            }
+            _ => (i * 7 % 253) as u8,
+        })
+        .collect();
+    let colors: Vec<u8> = rgba.chunks(4).flat_map(|p| p[..3].to_vec()).collect();
+    let mut mask = lerc::bitmask::BitMask::all_valid(width * height);
+    for (k, p) in rgba.chunks(4).enumerate() {
+        if p[3] == 0 {
+            mask.set_invalid(k);
+        }
+    }
+    let file = synth::image(width as u32, height as u32, 8, 4, 34887)
+        .short(262, &[2])
+        .short(338, &[2])
+        .long(278, &[height as u32])
+        .long(50674, &[4, 0])
+        .strips(vec![lerc_blob(
+            width,
+            height,
+            3,
+            1,
+            &colors,
+            Some(vec![mask]),
+        )])
+        .build();
+    // LERC keeps no samples for masked pixels, so the colour under alpha 0 reads as 0 too.
+    let expected: Vec<u8> = rgba
+        .chunks(4)
+        .flat_map(|p| {
+            if p[3] == 0 {
+                [0; 4]
+            } else {
+                [p[0], p[1], p[2], p[3]]
+            }
+        })
+        .collect();
+    assert_eq!(decode_all_planes(file), expected);
+}
+
+/// A baseline JPEG split the way old-style JPEG TIFFs store it.
+#[cfg(feature = "jpeg")]
+struct JpegParts {
+    /// The whole stream.
+    stream: Vec<u8>,
+    /// SOI up to the end of the SOS header.
+    header: Vec<u8>,
+    /// Quantization tables by id, 64 bytes each.
+    q: Vec<(u8, Vec<u8>)>,
+    /// Huffman tables by class and id: 16 counts, then the values.
+    huffman: Vec<(u8, Vec<u8>)>,
+    /// The entropy-coded data between restart markers.
+    intervals: Vec<Vec<u8>>,
+}
+
+#[cfg(feature = "jpeg")]
+fn jpeg_parts(stream: Vec<u8>) -> JpegParts {
+    let (mut q, mut huffman) = (Vec::new(), Vec::new());
+    let mut pos = 2;
+    loop {
+        assert_eq!(stream[pos], 0xFF);
+        let marker = stream[pos + 1];
+        let len = usize::from(u16::from_be_bytes([stream[pos + 2], stream[pos + 3]]));
+        let body = &stream[pos + 4..pos + 2 + len];
+        match marker {
+            0xDB => {
+                for table in body.chunks(65) {
+                    q.push((table[0], table[1..].to_vec()));
+                }
+            }
+            0xC4 => {
+                let mut rest = body;
+                while !rest.is_empty() {
+                    let values: usize = rest[1..17].iter().map(|&c| usize::from(c)).sum();
+                    huffman.push((rest[0], rest[1..17 + values].to_vec()));
+                    rest = &rest[17 + values..];
+                }
+            }
+            _ => {}
+        }
+        pos += 2 + len;
+        if marker == 0xDA {
+            break;
+        }
+    }
+    let header = stream[..pos].to_vec();
+    let mut intervals = vec![Vec::new()];
+    let mut i = pos;
+    while i < stream.len() {
+        if stream[i] == 0xFF && (0xD0..=0xD7).contains(&stream[i + 1]) {
+            intervals.push(Vec::new());
+            i += 2;
+        } else if stream[i] == 0xFF && stream[i + 1] == 0xD9 {
+            break;
+        } else {
+            intervals.last_mut().unwrap().push(stream[i]);
+            i += 1;
+        }
+    }
+    JpegParts {
+        stream,
+        header,
+        q,
+        huffman,
+        intervals,
+    }
+}
+
+/// zune-jpeg's decode of a JPEG stream, in the stream's own color space.
+#[cfg(feature = "jpeg")]
+fn zune_decode(stream: &[u8]) -> Vec<u8> {
+    use zune_jpeg::zune_core;
+    let mut decoder =
+        zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(stream.to_vec()));
+    decoder.decode_headers().unwrap();
+    let colorspace = decoder.input_colorspace().unwrap();
+    decoder.set_options(
+        zune_core::options::DecoderOptions::default().jpeg_set_out_colorspace(colorspace),
+    );
+    decoder.decode().unwrap()
+}
+
+/// Old-style JPEG (6) in the three layouts libtiff reads: the tables in JPEGQTables,
+/// JPEGDCTables and JPEGACTables with one restart interval per strip; the header in the
+/// JPEGInterchangeFormat stream with the strips holding the scan; and the whole JPEG in that
+/// stream. Gray, 4:4:4, 4:2:2 and a 4:2:0 tile wider and taller than the image. Each must
+/// decode as zune-jpeg decodes the original stream (libtiff 4.7.2 agrees on the luma of its
+/// five old-style JPEG test files to within 1).
+#[test]
+#[cfg(feature = "jpeg")]
+fn old_style_jpeg() {
+    let (width, height) = (40usize, 32usize);
+    let pixel =
+        |x: usize, y: usize, c: usize| ((x * 7 + y * 5 + c * 60 + (x * y) % 13) % 256) as u8;
+
+    // (samples, sampling factors, rows per strip, tiled)
+    let cases = [
+        (1usize, (1u8, 1u8), 8usize, false),
+        (3, (1, 1), 8, false),
+        (3, (2, 1), 8, false),
+        (3, (2, 2), 32, false),
+        (3, (2, 2), 48, true),
+    ];
+    for (samples, (sub_h, sub_v), rows, tiled) in cases {
+        // Tiles are 48x48: the JPEG covers the whole padded tile.
+        let (enc_w, enc_h) = if tiled { (48, 48) } else { (width, height) };
+        let pixels: Vec<u8> = (0..enc_w * enc_h * samples)
+            .map(|i| pixel(i / samples % enc_w, i / samples / enc_w, i % samples))
+            .collect();
+        let mut stream = Vec::new();
+        let mut encoder = jpeg_encoder::Encoder::new(&mut stream, 90);
+        let color = if samples == 1 {
+            jpeg_encoder::ColorType::Luma
+        } else {
+            encoder.set_sampling_factor(
+                jpeg_encoder::SamplingFactor::from_factors(sub_h, sub_v).unwrap(),
+            );
+            jpeg_encoder::ColorType::Ycbcr
+        };
+        let strips = enc_h.div_ceil(rows);
+        if strips > 1 {
+            let mcus = enc_w.div_ceil(8 * usize::from(sub_h)) * (rows / (8 * usize::from(sub_v)));
+            encoder.set_restart_interval(mcus as u16);
+        }
+        encoder
+            .encode(&pixels, enc_w as u16, enc_h as u16, color)
+            .unwrap();
+        let parts = jpeg_parts(stream);
+        assert_eq!(parts.intervals.len(), strips);
+
+        let decoded = zune_decode(&parts.stream);
+        let expected: Vec<u8> = decoded
+            .chunks(enc_w * samples)
+            .take(height)
+            .flat_map(|row| row[..width * samples].to_vec())
+            .collect();
+
+        let photometric = if samples == 1 { 1 } else { 6 };
+        let base = || {
+            let file = synth::image(width as u32, height as u32, 8, samples as u16, 6)
+                .short(262, &[photometric])
+                .short(512, &[1]);
+            let file = if samples == 3 {
+                file.short(530, &[u16::from(sub_h), u16::from(sub_v)])
+            } else {
+                file
+            };
+            if tiled {
+                file.short(322, &[enc_w as u16]).short(323, &[enc_h as u16])
+            } else {
+                file.long(278, &[rows as u32])
+            }
+        };
+        let chunks = |file: synth::Tiff, chunks: Vec<Vec<u8>>| {
+            if tiled {
+                file.tiles(chunks)
+            } else {
+                file.strips(chunks)
+            }
+        };
+
+        // Tables in tags: each component points at its own table or repeats the previous one.
+        let mut data = Vec::new();
+        let mut table_offsets = |tables: Vec<Vec<u8>>| -> Vec<u32> {
+            tables
+                .into_iter()
+                .map(|t| {
+                    let at = synth::DATA_OFFSET + data.len() as u32;
+                    data.extend_from_slice(&t);
+                    at
+                })
+                .collect()
+        };
+        let by_component = |tables: &[(u8, Vec<u8>)], class: u8| -> Vec<Vec<u8>> {
+            (0..samples)
+                .map(|c| {
+                    let id = if c == 0 { 0 } else { 1 };
+                    let table = tables.iter().find(|t| t.0 == class | id).unwrap();
+                    table.1.clone()
+                })
+                .collect()
+        };
+        let dedup = |offsets: Vec<u32>| -> Vec<u32> {
+            // Components 1 and 2 share a table: point both at the first copy.
+            offsets
+                .iter()
+                .enumerate()
+                .map(|(c, &o)| if c == 2 { offsets[1] } else { o })
+                .collect()
+        };
+        let q = dedup(table_offsets(by_component(&parts.q, 0)));
+        let dc = dedup(table_offsets(by_component(&parts.huffman, 0)));
+        let ac = dedup(table_offsets(by_component(&parts.huffman, 16)));
+        let file = chunks(
+            base()
+                .data(data)
+                .long(519, &q)
+                .long(520, &dc)
+                .long(521, &ac),
+            parts.intervals.clone(),
+        );
+        assert_eq!(
+            decode_all_planes(file.build()),
+            expected,
+            "tables {samples} {sub_h}x{sub_v}"
+        );
+
+        // The header in the interchange-format stream, the scan in the strips.
+        let file = chunks(
+            base()
+                .data(parts.header.clone())
+                .long(513, &[synth::DATA_OFFSET])
+                .long(514, &[parts.header.len() as u32]),
+            parts.intervals.clone(),
+        );
+        assert_eq!(
+            decode_all_planes(file.build()),
+            expected,
+            "header {samples} {sub_h}x{sub_v}"
+        );
+
+        // The whole JPEG in the interchange-format stream (one strip, which repeats the scan).
+        if strips == 1 {
+            let file = chunks(
+                base()
+                    .data(parts.stream.clone())
+                    .long(513, &[synth::DATA_OFFSET])
+                    .long(514, &[parts.stream.len() as u32]),
+                parts.intervals.clone(),
+            );
+            assert_eq!(
+                decode_all_planes(file.build()),
+                expected,
+                "whole {samples} {sub_h}x{sub_v}"
+            );
+        }
+    }
+}
