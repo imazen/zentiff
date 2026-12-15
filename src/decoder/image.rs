@@ -170,6 +170,23 @@ pub(crate) struct ReadoutLayout {
     pub chunks_per_plane: u32,
 }
 
+fn checked_chunk_count(across: usize, down: usize, planes: u16) -> TiffResult<u32> {
+    across
+        .checked_mul(down)
+        .and_then(|chunks| chunks.checked_mul(usize::from(planes)))
+        .and_then(|chunks| u32::try_from(chunks).ok())
+        .ok_or_else(|| TiffFormatError::InconsistentSizesEncountered.into())
+}
+
+#[cfg(test)]
+#[test]
+fn chunk_count_must_fit_the_decoder_index() {
+    assert_eq!(checked_chunk_count(2, 3, 4).unwrap(), 24);
+    assert!(checked_chunk_count(usize::MAX, 2, 1).is_err());
+    assert!(checked_chunk_count(1, usize::MAX, 2).is_err());
+    assert!(checked_chunk_count(65_536, 65_536, 1).is_err());
+}
+
 impl Image {
     pub fn from_reader<R: Read + Seek>(
         decoder: &mut ValueReader<R>,
@@ -457,15 +474,11 @@ impl Image {
                 ));
             }
 
-            if u32::try_from(chunk_offsets.len())?
-                != height.div_ceil(rows_per_strip) * planes as u32
-            {
-                return Err(TiffError::FormatError(
-                    TiffFormatError::IncorrectChunkCount {
-                        expected: height.div_ceil(rows_per_strip) * planes as u32,
-                        found: chunk_offsets.len() as u32,
-                    },
-                ));
+            let expected =
+                checked_chunk_count(1, usize::try_from(height.div_ceil(rows_per_strip))?, planes)?;
+            let found = u32::try_from(chunk_offsets.len())?;
+            if found != expected {
+                return Err(TiffFormatError::IncorrectChunkCount { expected, found }.into());
             }
         } else if is_tiled && (has_strips || has_tiles) {
             chunk_type = ChunkType::Tile;
@@ -506,14 +519,10 @@ impl Image {
                 ));
             }
 
-            if chunk_offsets.len() != tile.tiles_down() * tile.tiles_across() * planes as usize {
-                return Err(TiffError::FormatError(
-                    TiffFormatError::IncorrectChunkCount {
-                        expected: (tile.tiles_down() * tile.tiles_across() * planes as usize)
-                            as u32,
-                        found: chunk_offsets.len() as u32,
-                    },
-                ));
+            let expected = checked_chunk_count(tile.tiles_across(), tile.tiles_down(), planes)?;
+            let found = u32::try_from(chunk_offsets.len())?;
+            if found != expected {
+                return Err(TiffFormatError::IncorrectChunkCount { expected, found }.into());
             }
         } else {
             return Err(TiffError::FormatError(
