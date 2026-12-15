@@ -458,7 +458,8 @@ impl Image {
                 .find_tag(Tag::RowsPerStrip)?
                 .map(Value::into_u32)
                 .transpose()?
-                .unwrap_or(height);
+                .unwrap_or(height)
+                .min(height);
             strip_decoder = Some(StripDecodeState { rows_per_strip });
             tile_attributes = None;
 

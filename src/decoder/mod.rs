@@ -1586,24 +1586,7 @@ impl<R: Read + Seek> Decoder<R> {
     pub fn strip_count(&mut self) -> TiffResult<u32> {
         let image = self.ensure_image()?;
         image.check_chunk_type(ChunkType::Strip)?;
-        let rows_per_strip = image.strip_decoder.as_ref().unwrap().rows_per_strip;
-
-        if rows_per_strip == 0 {
-            return Ok(0);
-        }
-
-        // rows_per_strip - 1 can never fail since we know it's at least 1
-        let height = match image.height.checked_add(rows_per_strip - 1) {
-            Some(h) => h,
-            None => return Err(TiffError::IntSizeError),
-        };
-
-        let strips = match image.planar_config {
-            PlanarConfiguration::Chunky => height / rows_per_strip,
-            PlanarConfiguration::Planar => height / rows_per_strip * image.samples as u32,
-        };
-
-        Ok(strips)
+        Ok(u32::try_from(image.chunk_offsets.len())?)
     }
 
     /// Number of tiles in image
@@ -2385,6 +2368,33 @@ mod tests {
         bytecast, encoder,
         tags::{ByteOrder, Tag, ValueBuffer},
     };
+
+    #[test]
+    fn oversized_rows_per_strip_uses_image_height() {
+        let pixels = [15, 210, 3, 0, 42, 9];
+        let mut file = std::io::Cursor::new(Vec::new());
+        let mut encoder = encoder::TiffEncoder::new(&mut file).unwrap();
+        let mut image = encoder
+            .new_image::<encoder::colortype::Gray8>(3, 2)
+            .unwrap();
+        image.rows_per_strip(u32::MAX).unwrap();
+        image.write_data(&pixels).unwrap();
+
+        let mut decoder = Decoder::open(std::io::Cursor::new(file.into_inner())).unwrap();
+        decoder.next_image().unwrap();
+        assert_eq!(
+            decoder
+                .current_ifd()
+                .get_tag_u32(Tag::RowsPerStrip)
+                .unwrap(),
+            u32::MAX
+        );
+        assert_eq!(decoder.strip_count().unwrap(), 1);
+        assert_eq!(decoder.chunk_dimensions(), (3, 2));
+        let mut actual = [0; 6];
+        decoder.read_image_bytes(&mut actual).unwrap();
+        assert_eq!(actual, pixels);
+    }
 
     #[test]
     fn equivalence_of_tag_readers() {
