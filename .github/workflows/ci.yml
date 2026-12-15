@@ -260,12 +260,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
       - uses: dtolnay/rust-toolchain@nightly
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: zentiff/fuzz
-      - run: cargo install cargo-fuzz --version 0.13.1 --locked
-      - run: cargo fuzz build --fuzz-dir zentiff/fuzz --all-features
+      - run: |
+          cargo +stable install cargo-fuzz --version 0.13.1 --locked --root "$RUNNER_TEMP/cargo-fuzz"
+          PATH="$RUNNER_TEMP/cargo-fuzz/bin:$PATH" cargo +nightly fuzz build --fuzz-dir zentiff/fuzz --all-features
 
   package:
     name: Verify offline crate
