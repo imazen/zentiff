@@ -1020,6 +1020,72 @@ fn gray_pq_and_p3_emit_gray_icc_without_changing_u16_samples() {
 }
 
 #[test]
+fn gray_alpha_pq_uses_the_active_transfer_without_metadata() {
+    use zencodec::IccRetention;
+    use zencodec::color::{CicpEmission, ColorEmitFields, ColorEmitPolicy};
+    use zencodec::encode::EncodePolicy;
+    use zenpixels::{AlphaMode, ColorSpace, SampleLayout, Transfer};
+
+    let format = PixelFormat::new(
+        SampleLayout::GRAYA16,
+        ColorSpace::GRAY_SRGB.with_alpha(AlphaMode::Straight),
+    )
+    .unwrap()
+    .with_transfer(Transfer::Pq)
+    .unwrap();
+    let samples = [0u16, 0x1234, 0x8001, 0xffff];
+    let pixels = PixelBuf::from_typed(samples.to_vec(), 2, 1, format).unwrap();
+    let file = encode_via_trait(&pixels);
+    let decoded = zentiff::decode(&file, &Default::default(), &enough::Unstoppable).unwrap();
+    let icc = decoded.info.icc_profile.as_deref().unwrap();
+    assert_icc_header(icc, b"GRAY");
+    let curve = profile_tag(icc, b"kTRC").unwrap();
+    assert_eq!(&curve[..4], b"curv");
+    let n = u32::from_be_bytes(curve[8..12].try_into().unwrap()) as usize;
+    let midpoint = 12 + 2 * (n / 2);
+    let y = u16::from_be_bytes(curve[midpoint..midpoint + 2].try_into().unwrap());
+    // SMPTE ST 2084 maps code 0.5 to about 92 cd/m² out of 10,000 cd/m².
+    assert!((550..660).contains(&y), "PQ midpoint {y}");
+    assert_eq!(
+        decoded.pixels.as_view().as_contiguous_bytes().unwrap(),
+        samples
+            .into_iter()
+            .flat_map(u16::to_ne_bytes)
+            .collect::<Vec<_>>()
+    );
+
+    let with_opaque_icc = TiffEncoderCodecConfig::new()
+        .job()
+        .with_unfiltered_metadata(zenmeta::metadata::filter(
+            &Metadata::none().with_icc(b"opaque ICC".as_slice()),
+            &MetadataPolicy::PreserveExact,
+        ))
+        .encoder()
+        .unwrap()
+        .encode(pixels.as_view())
+        .unwrap();
+    assert_eq!(
+        zentiff::probe(with_opaque_icc.data())
+            .unwrap()
+            .icc_profile
+            .as_deref(),
+        Some(icc)
+    );
+
+    let drop_icc = EncodePolicy::none().with_color(ColorEmitPolicy::Custom(ColorEmitFields::new(
+        IccRetention::Drop,
+        CicpEmission::Never,
+    )));
+    let encoder = TiffEncoderCodecConfig::new()
+        .job()
+        .try_with_policy(drop_icc)
+        .unwrap()
+        .encoder()
+        .unwrap();
+    assert!(encoder.encode(pixels.as_view()).is_err());
+}
+
+#[test]
 fn srgb_cicp_only_source_embeds_no_icc() {
     use zencodec::Cicp;
 
