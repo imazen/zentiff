@@ -898,23 +898,20 @@ fn test_image_bytes(
 }
 
 fn byte_order_u16(bytes: &mut [u8]) {
-    for chunk in bytes.chunks_exact_mut(2) {
-        let n = u16::from_ne_bytes(chunk.try_into().unwrap());
-        chunk.copy_from_slice(&n.to_le_bytes());
+    for chunk in bytes.as_chunks_mut::<2>().0 {
+        *chunk = u16::from_ne_bytes(*chunk).to_le_bytes();
     }
 }
 
 fn byte_order_u32(bytes: &mut [u8]) {
-    for chunk in bytes.chunks_exact_mut(4) {
-        let n = u32::from_ne_bytes(chunk.try_into().unwrap());
-        chunk.copy_from_slice(&n.to_le_bytes());
+    for chunk in bytes.as_chunks_mut::<4>().0 {
+        *chunk = u32::from_ne_bytes(*chunk).to_le_bytes();
     }
 }
 
 fn byte_order_u64(bytes: &mut [u8]) {
-    for chunk in bytes.chunks_exact_mut(8) {
-        let n = u64::from_ne_bytes(chunk.try_into().unwrap());
-        chunk.copy_from_slice(&n.to_le_bytes());
+    for chunk in bytes.as_chunks_mut::<8>().0 {
+        *chunk = u64::from_ne_bytes(*chunk).to_le_bytes();
     }
 }
 
@@ -979,19 +976,35 @@ fn test_fax4_white_is_min() {
 fn write_extra_bits_image() {
     use tiff::{encoder, tags::ExtraSamples};
 
+    // Encode in memory and compare with the committed fixture. Rewriting the
+    // fixture on disk raced `extra_bits_rgb`, which reads it in parallel. The
+    // encoder writes host byte order, so compare decoded samples, not bytes.
+    let mut written = std::io::Cursor::new(Vec::new());
+    {
+        let mut encoder = encoder::TiffEncoder::new(&mut written).expect("Cannot create encoder");
+        let mut img = encoder.new_image::<encoder::colortype::RGB8>(8, 8).unwrap();
+
+        img.extra_samples(&[ExtraSamples::Unspecified]).unwrap();
+
+        // all pixels are supposed to be 0, the extra is 1
+        let data: [u8; 256] = core::array::from_fn(|i| (i as u8 % 4).saturating_sub(2));
+
+        img.write_data(&data)
+            .expect("correct amount of data to write");
+    }
+
+    let decode = |bytes: Vec<u8>| {
+        let mut decoder = Decoder::open(std::io::Cursor::new(bytes)).expect("open");
+        decoder.next_image().expect("image");
+        let colortype = decoder.colortype().expect("colortype");
+        match decoder.read_image().expect("decode") {
+            tiff::decoder::DecodingSampleBuffer::U8(v) => (colortype, v),
+            _ => panic!("expected 8-bit samples"),
+        }
+    };
     let path = PathBuf::from(TEST_IMAGE_DIR).join("extra_bits_rgb_8b.tiff");
-    let img_file = File::create(path).expect("Cannot find test image!");
-
-    let mut encoder = encoder::TiffEncoder::new(img_file).expect("Cannot create encoder");
-    let mut img = encoder.new_image::<encoder::colortype::RGB8>(8, 8).unwrap();
-
-    img.extra_samples(&[ExtraSamples::Unspecified]).unwrap();
-
-    // all pixels are supposed to be 0, the extra is 1
-    let data: [u8; 256] = core::array::from_fn(|i| (i as u8 % 4).saturating_sub(2));
-
-    img.write_data(&data)
-        .expect("correct amount of data to write");
+    let fixture = std::fs::read(path).expect("Cannot find test image!");
+    assert_eq!(decode(written.into_inner()), decode(fixture));
 }
 
 #[test]

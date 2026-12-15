@@ -689,6 +689,7 @@ impl Image {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn create_reader<'r, R: 'r + Read + Seek>(
         reader: R,
         compression_method: CompressionMethod,
@@ -698,6 +699,11 @@ impl Image {
         dimensions: (u32, u32),
         samples: u16,
         #[cfg_attr(not(feature = "fax"), allow(unused_variables))] fill_order: u16,
+        #[cfg_attr(
+            not(any(feature = "webp", feature = "fax", feature = "jpeg")),
+            allow(unused_variables)
+        )]
+        limits: &super::Limits,
     ) -> TiffResult<Box<dyn Read + 'r>> {
         Ok(match compression_method {
             CompressionMethod::None => Box::new(reader),
@@ -759,6 +765,21 @@ impl Image {
                 // bytes of the remaining JPEG data is removed because it follows `jpeg_tables`.
                 // Similary, `jpeg_tables` ends with a `EOI` (HEX: `0xFFD9`) or __end of image__ marker,
                 // this has to be removed as well (last two bytes of `jpeg_tables`).
+                // Compute the maximum size of the buffered JPEG payload
+                // (JPEGTables + strip bytes minus the duplicated SOI/EOI
+                // markers we splice out) and cap it against
+                // `intermediate_buffer_size` BEFORE we slurp it. The outer
+                // strip cap already bounds `compressed_length`, but the
+                // per-IFD JPEGTables blob is unbounded relative to that and
+                // gets concatenated here.
+                let jpeg_tables_len = jpeg_tables.map_or(0, |t| t.len().saturating_sub(2));
+                let max_jpeg_bytes = (compressed_length as usize)
+                    .checked_add(jpeg_tables_len)
+                    .ok_or(TiffError::LimitsExceeded)?;
+                if max_jpeg_bytes > limits.intermediate_buffer_size {
+                    return Err(TiffError::LimitsExceeded);
+                }
+
                 let mut jpeg_reader = match jpeg_tables {
                     Some(jpeg_tables) => {
                         let mut reader = reader.take(compressed_length);
@@ -772,8 +793,14 @@ impl Image {
                     None => Box::new(reader.take(compressed_length)),
                 };
 
-                let mut jpeg_data = Vec::new();
-                jpeg_reader.read_to_end(&mut jpeg_data)?;
+                // Pre-size and length-cap the buffered JPEG. `read_to_end`
+                // would grow without bound; `Take` + `with_capacity` keeps
+                // the allocation aligned with the limit we just enforced.
+                let mut jpeg_data = Vec::with_capacity(max_jpeg_bytes);
+                jpeg_reader
+                    .by_ref()
+                    .take(max_jpeg_bytes as u64)
+                    .read_to_end(&mut jpeg_data)?;
 
                 let mut decoder =
                     zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(jpeg_data));
@@ -798,6 +825,7 @@ impl Image {
                 reader,
                 compressed_length,
                 fill_order,
+                limits,
             )?),
             #[cfg(feature = "fax")]
             CompressionMethod::Fax4 => Box::new(super::stream::Group4Reader::new(
@@ -811,6 +839,7 @@ impl Image {
                 reader,
                 compressed_length,
                 samples,
+                limits,
             )?),
 
             method => {
@@ -912,39 +941,53 @@ impl Image {
             _ => 64,
         };
 
+        // Every byte length below is computed in `u64` (so the arithmetic itself is
+        // pointer-width independent) and only then narrowed to a `usize` buffer length.
+        // All decoder `Limits` are `usize`, so a length that does not fit `usize` exceeds
+        // every configurable limit by definition; report it as `LimitsExceeded`, exactly
+        // like the `u64` overflow case above, rather than `IntSizeError`. Otherwise the
+        // same malformed file (e.g. a strip declaring a ~4 GiB decoded row) fails with
+        // `LimitsExceeded` on 64-bit but `IntSizeError` on 32-bit targets — the limit
+        // check in `expand_chunk` would never be reached there.
+        fn buffer_len(bytes: u64) -> TiffResult<usize> {
+            usize::try_from(bytes).map_err(|_| TiffError::LimitsExceeded)
+        }
+
         // Packed row size for reading from the file (uses tiff_bits_per_sample).
         let tiff_row_bits = (u64::from(tiff_chunk_dimensions.0) * u64::from(tiff_bits_per_sample))
             .checked_mul(u64::from(tiff_samples))
             .ok_or(TiffError::LimitsExceeded)?;
-        let tiff_row_bytes: usize = tiff_row_bits.div_ceil(8).try_into()?;
+        let tiff_row_bytes: usize = buffer_len(tiff_row_bits.div_ceil(8))?;
 
         // Output buffer sizes use output_bits_per_sample (the promoted width).
         let chunk_row_bits = (u64::from(tiff_chunk_dimensions.0)
             * u64::from(output_bits_per_sample))
         .checked_mul(u64::from(data_samples))
         .ok_or(TiffError::LimitsExceeded)?;
-        let chunk_row_bytes: usize = chunk_row_bits.div_ceil(8).try_into()?;
+        let chunk_row_bytes: usize = buffer_len(chunk_row_bits.div_ceil(8))?;
 
         let data_row_bits = (u64::from(data_dimensions.0) * u64::from(output_bits_per_sample))
             .checked_mul(u64::from(data_samples))
             .ok_or(TiffError::LimitsExceeded)?;
-        let data_row_bytes: usize = data_row_bits.div_ceil(8).try_into()?;
+        let data_row_bytes: usize = buffer_len(data_row_bits.div_ceil(8))?;
 
         // Clamp the chunk height to the image height: a chunk never contributes more
         // rows than the image contains. Without this, RowsPerStrip = u32::MAX overflows
         // usize on 32-bit platforms.
         let clamped_chunk_height = tiff_chunk_dimensions.1.min(data_dimensions.1);
-        let chunk_col_stride: usize = data_row_bits
-            .div_ceil(8)
-            .checked_mul(u64::from(clamped_chunk_height))
-            .ok_or(TiffError::LimitsExceeded)?
-            .try_into()?;
+        let chunk_col_stride: usize = buffer_len(
+            data_row_bits
+                .div_ceil(8)
+                .checked_mul(u64::from(clamped_chunk_height))
+                .ok_or(TiffError::LimitsExceeded)?,
+        )?;
 
-        let plane_stride: usize = data_row_bits
-            .div_ceil(8)
-            .checked_mul(u64::from(data_dimensions.1))
-            .ok_or(TiffError::LimitsExceeded)?
-            .try_into()?;
+        let plane_stride: usize = buffer_len(
+            data_row_bits
+                .div_ceil(8)
+                .checked_mul(u64::from(data_dimensions.1))
+                .ok_or(TiffError::LimitsExceeded)?,
+        )?;
 
         let minimum_row_stride = data_row_bytes;
 
@@ -1164,6 +1207,21 @@ impl Image {
         let chunk_row_bytes: usize = layout.tiff_row_bytes;
         let data_row_bytes: usize = layout.chunk_row_bytes(data_dims.0)?;
 
+        // `chunk_row_bytes` is the decoded (uncompressed) width of one
+        // tile/strip row, derived from the chunk's declared pixel width times
+        // bits-per-sample. It is attacker-controlled and *unbounded* by the
+        // compressed-size cap above — a strip with a tiny compressed payload
+        // can still declare a multi-gigabyte decoded row width. Several
+        // branches below allocate a `vec![0u8; chunk_row_bytes]` scratch row,
+        // so cap it against `intermediate_buffer_size` BEFORE any of them run.
+        // (Found by the fuzz farm: a strip decode requesting a ~4 GB row
+        // buffer — issues #7 / #8.) `readout_for_size` already maps a row that
+        // does not even fit `usize` to `LimitsExceeded`, so this check produces
+        // the same error on 32- and 64-bit targets.
+        if chunk_row_bytes > limits.intermediate_buffer_size {
+            return Err(TiffError::LimitsExceeded);
+        }
+
         // TODO: Should these return errors instead?
         assert!(layout.minimum_row_stride >= data_row_bytes);
         assert!(buf.len() >= layout.row_stride * (data_dims.1 as usize - 1) + data_row_bytes);
@@ -1179,6 +1237,7 @@ impl Image {
             chunk_dims,
             self.samples,
             self.fill_order,
+            limits,
         )?;
 
         // Extended bit depths (9-15, 17-31): packed N-bit samples must be unpacked to
@@ -1537,7 +1596,9 @@ impl ReadoutLayout {
         let data_row_bits = (u64::from(width) * u64::from(self.output_bits_per_sample))
             .checked_mul(u64::from(data_samples))
             .ok_or(TiffError::LimitsExceeded)?;
-        Ok(data_row_bits.div_ceil(8).try_into()?)
+        // Same rule as `readout_for_size`: a row that does not fit `usize` exceeds every
+        // `usize` limit, on any pointer width.
+        usize::try_from(data_row_bits.div_ceil(8)).map_err(|_| TiffError::LimitsExceeded)
     }
 
     pub(crate) fn set_row_stride(&mut self, row_stride: usize) -> Result<(), TiffError> {

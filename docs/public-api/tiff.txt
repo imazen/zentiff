@@ -1,0 +1,750 @@
+# tiff public API — supported surface (default features)
+# (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
+# Encodings: crate-name prefix stripped; auto traits collapse to a
+# count + exceptions; trait impls collapse to one roster line per
+# type (method signatures live at the trait definition); blanket
+# impls omitted; re-export duplicates annotated `[also: path]`.
+# DO NOT EDIT BY HAND — commit regenerated changes with the code.
+#
+# files: tiff.txt 712 lines (supported surface) | tiff.features.txt 0 added (features: deflate,fax,jpeg,lzw,webp,zstd,zstd-safe-rust) | tiff.internal.txt 57 lines (57 hidden + 0 excluded-feature)
+
+## summary
+#
+#   pub modules                                 7
+#   pub types (struct/enum/trait/alias)        92
+#   pub consts/statics                         31
+#   free functions                              4
+#   inherent methods                          179
+#   struct fields                              29
+#   enum variants                             250
+#   trait roster entries (type × trait)       272
+#   conditional trait impls (verbatim)          7
+#   auto-trait-complete types                  70
+#   auto-trait exceptions                       9
+#
+# per-module pub lines:
+#   (root)                          123
+#   decoder                         194
+#   encoder                         128
+#   tags                            147
+
+## items (592 lines)
+
+pub mod tiff
+pub mod decoder
+pub mod decoder::ifd
+#[non_exhaustive] pub enum decoder::ifd::Value
+pub decoder::ifd::Value::Ascii(alloc::string::String)
+pub decoder::ifd::Value::Byte(u8)
+pub decoder::ifd::Value::Double(f64)
+pub decoder::ifd::Value::Float(f32)
+pub decoder::ifd::Value::Ifd(u32)
+pub decoder::ifd::Value::IfdBig(u64)
+pub decoder::ifd::Value::List(alloc::vec::Vec<decoder::ifd::Value>)
+pub decoder::ifd::Value::Rational(u32, u32)
+pub decoder::ifd::Value::RationalBig(u64, u64)
+pub decoder::ifd::Value::SRational(i32, i32)
+pub decoder::ifd::Value::SRationalBig(i64, i64)
+pub decoder::ifd::Value::Short(u16)
+pub decoder::ifd::Value::Signed(i32)
+pub decoder::ifd::Value::SignedBig(i64)
+pub decoder::ifd::Value::SignedByte(i8)
+pub decoder::ifd::Value::SignedShort(i16)
+pub decoder::ifd::Value::Unsigned(u32)
+pub decoder::ifd::Value::UnsignedBig(u64)
+pub fn decoder::ifd::Value::into_f32(self) -> TiffResult<f32>
+pub fn decoder::ifd::Value::into_f32_vec(self) -> TiffResult<alloc::vec::Vec<f32>>
+pub fn decoder::ifd::Value::into_f64(self) -> TiffResult<f64>
+pub fn decoder::ifd::Value::into_f64_vec(self) -> TiffResult<alloc::vec::Vec<f64>>
+pub fn decoder::ifd::Value::into_i16(self) -> TiffResult<i16>
+pub fn decoder::ifd::Value::into_i32(self) -> TiffResult<i32>
+pub fn decoder::ifd::Value::into_i32_vec(self) -> TiffResult<alloc::vec::Vec<i32>>
+pub fn decoder::ifd::Value::into_i64(self) -> TiffResult<i64>
+pub fn decoder::ifd::Value::into_i64_vec(self) -> TiffResult<alloc::vec::Vec<i64>>
+pub fn decoder::ifd::Value::into_i8(self) -> TiffResult<i8>
+pub fn decoder::ifd::Value::into_ifd_pointer(self) -> TiffResult<tags::IfdPointer>
+pub fn decoder::ifd::Value::into_ifd_vec(self) -> TiffResult<alloc::vec::Vec<tags::IfdPointer>>
+pub fn decoder::ifd::Value::into_string(self) -> TiffResult<alloc::string::String>
+pub fn decoder::ifd::Value::into_u16(self) -> TiffResult<u16>
+pub fn decoder::ifd::Value::into_u16_vec(self) -> TiffResult<alloc::vec::Vec<u16>>
+pub fn decoder::ifd::Value::into_u32(self) -> TiffResult<u32>
+pub fn decoder::ifd::Value::into_u32_vec(self) -> TiffResult<alloc::vec::Vec<u32>>
+pub fn decoder::ifd::Value::into_u64(self) -> TiffResult<u64>
+pub fn decoder::ifd::Value::into_u64_vec(self) -> TiffResult<alloc::vec::Vec<u64>>
+pub fn decoder::ifd::Value::into_u8(self) -> TiffResult<u8>
+pub fn decoder::ifd::Value::into_u8_vec(self) -> TiffResult<alloc::vec::Vec<u8>>
+pub struct decoder::ifd::Entry
+pub fn decoder::ifd::Entry::count(&self) -> u64
+pub fn decoder::ifd::Entry::field_type(&self) -> tags::Type
+pub fn decoder::ifd::Entry::new(tags::Type, u32, [u8; 4]) -> decoder::ifd::Entry
+pub fn decoder::ifd::Entry::new_u64(tags::Type, u64, [u8; 8]) -> decoder::ifd::Entry
+pub enum decoder::ChunkType
+pub decoder::ChunkType::Strip
+pub decoder::ChunkType::Tile
+pub enum decoder::DecodingSampleBuffer
+pub decoder::DecodingSampleBuffer::F16(alloc::vec::Vec<half::binary16::f16>)
+pub decoder::DecodingSampleBuffer::F32(alloc::vec::Vec<f32>)
+pub decoder::DecodingSampleBuffer::F64(alloc::vec::Vec<f64>)
+pub decoder::DecodingSampleBuffer::I16(alloc::vec::Vec<i16>)
+pub decoder::DecodingSampleBuffer::I32(alloc::vec::Vec<i32>)
+pub decoder::DecodingSampleBuffer::I64(alloc::vec::Vec<i64>)
+pub decoder::DecodingSampleBuffer::I8(alloc::vec::Vec<i8>)
+pub decoder::DecodingSampleBuffer::U16(alloc::vec::Vec<u16>)
+pub decoder::DecodingSampleBuffer::U32(alloc::vec::Vec<u32>)
+pub decoder::DecodingSampleBuffer::U64(alloc::vec::Vec<u64>)
+pub decoder::DecodingSampleBuffer::U8(alloc::vec::Vec<u8>)
+pub fn decoder::DecodingSampleBuffer::as_buffer(&mut self, usize) -> decoder::DecodingSampleSlice<'_>
+pub fn decoder::DecodingSampleBuffer::convert_endian(&mut self, tags::ByteOrder, tags::ByteOrder)
+pub fn decoder::DecodingSampleBuffer::resize_to(&mut self, &decoder::BufferLayoutPreference, &decoder::Limits) -> core::result::Result<(), TiffError>
+pub fn decoder::DecodingSampleBuffer::sample_type(&self) -> decoder::DecodingSampleType
+pub enum decoder::DecodingSampleSlice<'a>
+pub decoder::DecodingSampleSlice::F16(&'a mut [half::binary16::f16])
+pub decoder::DecodingSampleSlice::F32(&'a mut [f32])
+pub decoder::DecodingSampleSlice::F64(&'a mut [f64])
+pub decoder::DecodingSampleSlice::I16(&'a mut [i16])
+pub decoder::DecodingSampleSlice::I32(&'a mut [i32])
+pub decoder::DecodingSampleSlice::I64(&'a mut [i64])
+pub decoder::DecodingSampleSlice::I8(&'a mut [i8])
+pub decoder::DecodingSampleSlice::U16(&'a mut [u16])
+pub decoder::DecodingSampleSlice::U32(&'a mut [u32])
+pub decoder::DecodingSampleSlice::U64(&'a mut [u64])
+pub decoder::DecodingSampleSlice::U8(&'a mut [u8])
+pub fn decoder::DecodingSampleSlice<'a>::as_bytes(&self) -> &[u8]
+pub fn decoder::DecodingSampleSlice<'a>::as_bytes_mut(&mut self) -> &mut [u8]
+pub fn decoder::DecodingSampleSlice<'a>::byte_len(&self) -> usize
+pub fn decoder::DecodingSampleSlice<'a>::convert_endian(&mut self, tags::ByteOrder, tags::ByteOrder)
+pub fn decoder::DecodingSampleSlice<'a>::reborrow(&mut self) -> decoder::DecodingSampleSlice<'_>
+pub fn decoder::DecodingSampleSlice<'a>::sample_type(&self) -> decoder::DecodingSampleType
+pub enum decoder::DecodingSampleType
+pub decoder::DecodingSampleType::F16
+pub decoder::DecodingSampleType::F32
+pub decoder::DecodingSampleType::F64
+pub decoder::DecodingSampleType::I16
+pub decoder::DecodingSampleType::I32
+pub decoder::DecodingSampleType::I64
+pub decoder::DecodingSampleType::I8
+pub decoder::DecodingSampleType::U16
+pub decoder::DecodingSampleType::U32
+pub decoder::DecodingSampleType::U64
+pub decoder::DecodingSampleType::U8
+pub fn decoder::DecodingSampleType::sample_format(self) -> tags::SampleFormat
+#[non_exhaustive] pub struct decoder::BufferLayoutPreference
+pub decoder::BufferLayoutPreference::complete_len: usize
+pub decoder::BufferLayoutPreference::len: usize
+pub decoder::BufferLayoutPreference::plane_stride: core::option::Option<core::num::nonzero::NonZeroUsize>
+pub decoder::BufferLayoutPreference::planes: usize
+pub decoder::BufferLayoutPreference::row_stride: core::option::Option<core::num::nonzero::NonZeroUsize>
+pub decoder::BufferLayoutPreference::sample_format: tags::SampleFormat
+pub decoder::BufferLayoutPreference::sample_type: core::option::Option<decoder::DecodingSampleType>
+pub struct decoder::Decoder<R>
+pub fn decoder::Decoder<R>::byte_order(&self) -> tags::ByteOrder
+pub fn decoder::Decoder<R>::current_ifd(&mut self) -> decoder::IfdDecoder<'_>
+pub fn decoder::Decoder<R>::ifd_pointer(&mut self) -> core::option::Option<tags::IfdPointer>
+pub fn decoder::Decoder<R>::more_images(&self) -> bool
+pub fn decoder::Decoder<R>::new(R) -> TiffResult<decoder::Decoder<R>>
+pub fn decoder::Decoder<R>::next_directory(&mut self) -> TiffResult<()>
+pub fn decoder::Decoder<R>::next_image(&mut self) -> TiffResult<()>
+pub fn decoder::Decoder<R>::open(R) -> TiffResult<decoder::Decoder<R>>
+pub fn decoder::Decoder<R>::read_directory_tags<'ifd>(&'ifd mut self, &'ifd Directory) -> decoder::IfdDecoder<'ifd>
+pub fn decoder::Decoder<R>::read_tag(&mut self, tags::Tag) -> TiffResult<core::option::Option<decoder::EntryBytesReader<'_, R>>>
+pub fn decoder::Decoder<R>::seek_to_directory(&mut self, usize) -> TiffResult<()>
+pub fn decoder::Decoder<R>::seek_to_image(&mut self, usize) -> TiffResult<()>
+pub fn decoder::Decoder<R>::take_with_reader<S: alloc::io::read::Read + core::io::seek::Seek>(&mut self, S) -> decoder::Decoder<S>
+pub fn decoder::Decoder<R>::with_lenient(self, bool) -> decoder::Decoder<R>
+pub fn decoder::Decoder<R>::with_limits(self, decoder::Limits) -> decoder::Decoder<R>
+pub fn decoder::Decoder<R>::chunk_data_dimensions(&self, u32) -> (u32, u32)
+pub fn decoder::Decoder<R>::chunk_dimensions(&self) -> (u32, u32)
+pub fn decoder::Decoder<R>::color_map(&self) -> core::option::Option<&[u16]>
+pub fn decoder::Decoder<R>::colortype(&mut self) -> TiffResult<ColorType>
+pub fn decoder::Decoder<R>::dimensions(&mut self) -> TiffResult<(u32, u32)>
+pub fn decoder::Decoder<R>::get_chunk_type(&self) -> decoder::ChunkType
+pub fn decoder::Decoder<R>::image_buffer_layout(&mut self) -> TiffResult<decoder::BufferLayoutPreference>
+pub fn decoder::Decoder<R>::image_chunk_buffer_layout(&mut self, u32) -> TiffResult<decoder::BufferLayoutPreference>
+pub fn decoder::Decoder<R>::image_coding_unit_layout(&mut self, decoder::TiffCodingUnit) -> TiffResult<decoder::BufferLayoutPreference>
+pub fn decoder::Decoder<R>::read_chunk(&mut self, u32) -> TiffResult<decoder::DecodingSampleBuffer>
+pub fn decoder::Decoder<R>::read_chunk_bytes(&mut self, u32, &mut [u8]) -> TiffResult<()>
+pub fn decoder::Decoder<R>::read_chunk_to_buffer(&mut self, &mut decoder::DecodingSampleBuffer, u32, usize) -> TiffResult<()>
+pub fn decoder::Decoder<R>::read_coding_unit_bytes(&mut self, decoder::TiffCodingUnit, &mut [u8]) -> TiffResult<()>
+pub fn decoder::Decoder<R>::read_directory(&mut self, tags::IfdPointer) -> TiffResult<Directory>
+pub fn decoder::Decoder<R>::read_image(&mut self) -> TiffResult<decoder::DecodingSampleBuffer>
+pub fn decoder::Decoder<R>::read_image_bytes(&mut self, &mut [u8]) -> TiffResult<()>
+pub fn decoder::Decoder<R>::read_image_to_buffer(&mut self, &mut decoder::DecodingSampleBuffer) -> TiffResult<decoder::BufferLayoutPreference>
+pub fn decoder::Decoder<R>::strip_count(&mut self) -> TiffResult<u32>
+pub fn decoder::Decoder<R>::tile_count(&mut self) -> TiffResult<u32>
+pub fn decoder::Decoder<R>::goto_offset(&mut self, u32) -> core::io::error::Result<()> where R: core::io::seek::Seek
+pub fn decoder::Decoder<R>::goto_offset_u64(&mut self, u64) -> core::io::error::Result<()> where R: core::io::seek::Seek
+pub fn decoder::Decoder<R>::inner(&mut self) -> &mut R
+pub fn decoder::Decoder<R>::read_byte(&mut self) -> core::result::Result<u8, core::io::error::Error>
+pub fn decoder::Decoder<R>::read_double(&mut self) -> core::result::Result<f64, core::io::error::Error>
+pub fn decoder::Decoder<R>::read_entry(&mut self, decoder::ifd::Entry) -> TiffResult<decoder::EntryBytesReader<'_, R>> where R: core::io::seek::Seek
+pub fn decoder::Decoder<R>::read_float(&mut self) -> core::result::Result<f32, core::io::error::Error>
+pub fn decoder::Decoder<R>::read_ifd_offset(&mut self) -> core::result::Result<u64, core::io::error::Error>
+pub fn decoder::Decoder<R>::read_long(&mut self) -> core::result::Result<u32, core::io::error::Error>
+pub fn decoder::Decoder<R>::read_long8(&mut self) -> core::result::Result<u64, core::io::error::Error>
+pub fn decoder::Decoder<R>::read_offset(&mut self) -> TiffResult<[u8; 4]>
+pub fn decoder::Decoder<R>::read_offset_u64(&mut self) -> core::result::Result<[u8; 8], core::io::error::Error>
+pub fn decoder::Decoder<R>::read_short(&mut self) -> core::result::Result<u16, core::io::error::Error>
+pub fn decoder::Decoder<R>::read_slong(&mut self) -> core::result::Result<i32, core::io::error::Error>
+pub fn decoder::Decoder<R>::read_slong8(&mut self) -> core::result::Result<i64, core::io::error::Error>
+pub fn decoder::Decoder<R>::read_sshort(&mut self) -> core::result::Result<i16, core::io::error::Error>
+pub fn decoder::Decoder<R>::read_string(&mut self, usize) -> TiffResult<alloc::string::String>
+pub fn decoder::Decoder<R>::variant(&self) -> tags::TiffVariant
+pub struct decoder::EntryBytesReader<'lt, R>
+pub struct decoder::IfdDecoder<'lt>
+pub fn decoder::IfdDecoder<'_>::directory(&self) -> &Directory
+pub fn decoder::IfdDecoder<'_>::find_entry(&self, tags::Tag) -> core::option::Option<decoder::ifd::Entry>
+pub fn decoder::IfdDecoder<'_>::find_tag(&mut self, tags::Tag) -> TiffResult<core::option::Option<decoder::ifd::Value>>
+pub fn decoder::IfdDecoder<'_>::find_tag_buf(&mut self, tags::Tag, &mut tags::ValueBuffer) -> TiffResult<core::option::Option<decoder::ifd::Entry>>
+pub fn decoder::IfdDecoder<'_>::find_tag_bytes(&mut self, tags::Tag, &mut [u8], u64) -> TiffResult<core::option::Option<usize>>
+pub fn decoder::IfdDecoder<'_>::find_tag_unsigned<T: core::convert::TryFrom<u64>>(&mut self, tags::Tag) -> TiffResult<core::option::Option<T>>
+pub fn decoder::IfdDecoder<'_>::find_tag_unsigned_vec<T: core::convert::TryFrom<u64>>(&mut self, tags::Tag) -> TiffResult<core::option::Option<alloc::vec::Vec<T>>>
+pub fn decoder::IfdDecoder<'_>::get_tag(&mut self, tags::Tag) -> TiffResult<decoder::ifd::Value>
+pub fn decoder::IfdDecoder<'_>::get_tag_ascii_string(&mut self, tags::Tag) -> TiffResult<alloc::string::String>
+pub fn decoder::IfdDecoder<'_>::get_tag_f32(&mut self, tags::Tag) -> TiffResult<f32>
+pub fn decoder::IfdDecoder<'_>::get_tag_f32_vec(&mut self, tags::Tag) -> TiffResult<alloc::vec::Vec<f32>>
+pub fn decoder::IfdDecoder<'_>::get_tag_f64(&mut self, tags::Tag) -> TiffResult<f64>
+pub fn decoder::IfdDecoder<'_>::get_tag_f64_vec(&mut self, tags::Tag) -> TiffResult<alloc::vec::Vec<f64>>
+pub fn decoder::IfdDecoder<'_>::get_tag_u16_vec(&mut self, tags::Tag) -> TiffResult<alloc::vec::Vec<u16>>
+pub fn decoder::IfdDecoder<'_>::get_tag_u32(&mut self, tags::Tag) -> TiffResult<u32>
+pub fn decoder::IfdDecoder<'_>::get_tag_u32_vec(&mut self, tags::Tag) -> TiffResult<alloc::vec::Vec<u32>>
+pub fn decoder::IfdDecoder<'_>::get_tag_u64(&mut self, tags::Tag) -> TiffResult<u64>
+pub fn decoder::IfdDecoder<'_>::get_tag_u64_vec(&mut self, tags::Tag) -> TiffResult<alloc::vec::Vec<u64>>
+pub fn decoder::IfdDecoder<'_>::get_tag_u8_vec(&mut self, tags::Tag) -> TiffResult<alloc::vec::Vec<u8>>
+pub fn decoder::IfdDecoder<'_>::get_tag_unsigned<T: core::convert::TryFrom<u64>>(&mut self, tags::Tag) -> TiffResult<T>
+pub fn decoder::IfdDecoder<'l>::tag_iter(self) -> impl core::iter::traits::iterator::Iterator<Item = TiffResult<(tags::Tag, decoder::ifd::Value)>> + 'l
+#[non_exhaustive] pub struct decoder::Limits
+pub decoder::Limits::decoding_buffer_size: usize
+pub decoder::Limits::ifd_value_size: usize
+pub decoder::Limits::intermediate_buffer_size: usize
+pub fn decoder::Limits::unlimited() -> decoder::Limits
+pub struct decoder::TiffCodingUnit(pub u32)
+pub struct decoder::TiffHeader
+pub decoder::TiffHeader::byte_order: tags::ByteOrder
+pub decoder::TiffHeader::first_ifd: tags::IfdPointer
+pub decoder::TiffHeader::variant: tags::TiffVariant
+pub fn decoder::TiffHeader::open<R: alloc::io::read::Read + core::io::seek::Seek>(&self, R) -> decoder::Decoder<R>
+pub fn decoder::TiffHeader::parse<R: alloc::io::read::Read + core::io::seek::Seek>(R) -> TiffResult<Self>
+pub type decoder::DecodingBuffer<'a> = decoder::DecodingSampleSlice<'a>
+pub type decoder::DecodingResult = decoder::DecodingSampleBuffer
+pub mod encoder
+pub mod encoder::colortype
+pub struct encoder::colortype::CMYK16
+pub struct encoder::colortype::CMYK32
+pub struct encoder::colortype::CMYK32Float
+pub struct encoder::colortype::CMYK64
+pub struct encoder::colortype::CMYK64Float
+pub struct encoder::colortype::CMYK8
+pub struct encoder::colortype::CMYKA8
+pub struct encoder::colortype::Gray16
+pub struct encoder::colortype::Gray32
+pub struct encoder::colortype::Gray32Float
+pub struct encoder::colortype::Gray64
+pub struct encoder::colortype::Gray64Float
+pub struct encoder::colortype::Gray8
+pub struct encoder::colortype::GrayI16
+pub struct encoder::colortype::GrayI32
+pub struct encoder::colortype::GrayI64
+pub struct encoder::colortype::GrayI8
+pub struct encoder::colortype::RGB16
+pub struct encoder::colortype::RGB32
+pub struct encoder::colortype::RGB32Float
+pub struct encoder::colortype::RGB64
+pub struct encoder::colortype::RGB64Float
+pub struct encoder::colortype::RGB8
+pub struct encoder::colortype::RGBA16
+pub struct encoder::colortype::RGBA32
+pub struct encoder::colortype::RGBA32Float
+pub struct encoder::colortype::RGBA64
+pub struct encoder::colortype::RGBA64Float
+pub struct encoder::colortype::RGBA8
+pub struct encoder::colortype::YCbCr8
+pub trait encoder::colortype::ColorType
+pub type encoder::colortype::ColorType::Inner: encoder::TiffValue
+pub const encoder::colortype::ColorType::BITS_PER_SAMPLE: &'static [u16]
+pub const encoder::colortype::ColorType::SAMPLE_FORMAT: &'static [tags::SampleFormat]
+pub const encoder::colortype::ColorType::TIFF_VALUE: tags::PhotometricInterpretation
+pub fn encoder::colortype::ColorType::floating_point_predict(&[Self::Inner], &mut alloc::vec::Vec<u8>)
+pub fn encoder::colortype::ColorType::horizontal_predict(&[Self::Inner], &mut alloc::vec::Vec<Self::Inner>)
+pub mod encoder::compression
+#[non_exhaustive] pub enum encoder::compression::Compressor
+pub encoder::compression::Compressor::Deflate(encoder::compression::Deflate)
+pub encoder::compression::Compressor::Lzw(encoder::compression::Lzw)
+pub encoder::compression::Compressor::Packbits(encoder::compression::Packbits)
+pub encoder::compression::Compressor::Uncompressed(encoder::compression::Uncompressed)
+#[non_exhaustive] pub enum encoder::compression::DeflateLevel
+pub encoder::compression::DeflateLevel::Balanced = 6
+pub encoder::compression::DeflateLevel::Best = 9
+pub encoder::compression::DeflateLevel::Fast = 1
+pub struct encoder::compression::Deflate
+pub fn encoder::compression::Deflate::with_level(encoder::compression::DeflateLevel) -> Self
+pub struct encoder::compression::Lzw
+pub struct encoder::compression::Packbits
+pub struct encoder::compression::Uncompressed
+pub trait encoder::compression::Compression: encoder::compression::CompressionAlgorithm
+pub const encoder::compression::Compression::COMPRESSION_METHOD: tags::CompressionMethod
+pub fn encoder::compression::Compression::get_algorithm(&self) -> encoder::compression::Compressor
+pub trait encoder::compression::CompressionAlgorithm
+pub fn encoder::compression::CompressionAlgorithm::write_to<W: core::io::write::Write>(&mut self, &mut W, &[u8]) -> core::result::Result<u64, core::io::error::Error>
+pub enum encoder::Compression
+pub encoder::Compression::Deflate(encoder::DeflateLevel)
+pub encoder::Compression::Lzw
+pub encoder::Compression::Packbits
+pub encoder::Compression::Uncompressed
+pub struct encoder::DirectoryEncoder<'a, W: 'a + core::io::write::Write + core::io::seek::Seek, K: encoder::TiffKind>
+pub fn encoder::DirectoryEncoder<'a, W, K>::extend_from(&mut self, &Directory)
+pub fn encoder::DirectoryEncoder<'a, W, K>::finish(self) -> TiffResult<()>
+pub fn encoder::DirectoryEncoder<'a, W, K>::finish_with_offsets(self) -> TiffResult<encoder::DirectoryOffset<K>>
+pub fn encoder::DirectoryEncoder<'a, W, K>::set_parent(&mut self, &encoder::DirectoryOffset<K>)
+pub fn encoder::DirectoryEncoder<'a, W, K>::write_data<T: encoder::TiffValue>(&mut self, T) -> TiffResult<u64>
+pub fn encoder::DirectoryEncoder<'a, W, K>::write_data_buf(&mut self, &tags::ValueBuffer) -> TiffResult<u64>
+pub fn encoder::DirectoryEncoder<'a, W, K>::write_entry<T: encoder::TiffValue>(&mut self, T) -> TiffResult<decoder::ifd::Entry>
+pub fn encoder::DirectoryEncoder<'a, W, K>::write_entry_buf(&mut self, &tags::ValueBuffer) -> TiffResult<decoder::ifd::Entry>
+pub fn encoder::DirectoryEncoder<'a, W, K>::write_entry_bytes(&mut self, tags::Type, &[u8]) -> TiffResult<decoder::ifd::Entry>
+pub fn encoder::DirectoryEncoder<'a, W, K>::write_tag<T: encoder::TiffValue>(&mut self, tags::Tag, T) -> TiffResult<()>
+pub fn encoder::DirectoryEncoder<'a, W, K>::write_tag_buf(&mut self, tags::Tag, &tags::ValueBuffer) -> TiffResult<()>
+pub struct encoder::DirectoryOffset<K: encoder::TiffKind>
+pub encoder::DirectoryOffset::offset: <K as encoder::TiffKind>::OffsetType
+pub encoder::DirectoryOffset::pointer: tags::IfdPointer
+pub fn encoder::DirectoryOffset<K>::new(tags::IfdPointer, &Directory) -> TiffResult<Self>
+pub struct encoder::Ifd(pub u32)
+pub struct encoder::Ifd8(pub u64)
+pub struct encoder::ImageEncoder<'a, W: 'a + core::io::write::Write + core::io::seek::Seek, C: encoder::colortype::ColorType, K: encoder::TiffKind>
+pub fn encoder::ImageEncoder<'a, W, T, K>::encoder(&mut self) -> &mut encoder::DirectoryEncoder<'a, W, K>
+pub fn encoder::ImageEncoder<'a, W, T, K>::extra_samples(&mut self, &[tags::ExtraSamples]) -> core::result::Result<(), TiffError>
+pub fn encoder::ImageEncoder<'a, W, T, K>::finish(self) -> TiffResult<()>
+pub fn encoder::ImageEncoder<'a, W, T, K>::next_strip_sample_count(&self) -> u64
+pub fn encoder::ImageEncoder<'a, W, T, K>::resolution(&mut self, tags::ResolutionUnit, encoder::Rational)
+pub fn encoder::ImageEncoder<'a, W, T, K>::resolution_unit(&mut self, tags::ResolutionUnit)
+pub fn encoder::ImageEncoder<'a, W, T, K>::rows_per_strip(&mut self, u32) -> TiffResult<()>
+pub fn encoder::ImageEncoder<'a, W, T, K>::write_data(self, &[<T as encoder::colortype::ColorType>::Inner]) -> TiffResult<()> where [<T as encoder::colortype::ColorType>::Inner]: encoder::TiffValue
+pub fn encoder::ImageEncoder<'a, W, T, K>::write_strip(&mut self, &[<T as encoder::colortype::ColorType>::Inner]) -> TiffResult<()> where [<T as encoder::colortype::ColorType>::Inner]: encoder::TiffValue
+pub fn encoder::ImageEncoder<'a, W, T, K>::x_resolution(&mut self, encoder::Rational)
+pub fn encoder::ImageEncoder<'a, W, T, K>::y_resolution(&mut self, encoder::Rational)
+pub struct encoder::Rational
+pub encoder::Rational::d: u32
+pub encoder::Rational::n: u32
+pub struct encoder::SRational
+pub encoder::SRational::d: i32
+pub encoder::SRational::n: i32
+pub struct encoder::TiffEncoder<W, K: encoder::TiffKind>
+pub fn encoder::TiffEncoder<W, K>::extra_directory(&mut self) -> TiffResult<encoder::DirectoryEncoder<'_, W, K>>
+pub fn encoder::TiffEncoder<W, K>::image_directory(&mut self) -> TiffResult<encoder::DirectoryEncoder<'_, W, K>>
+pub fn encoder::TiffEncoder<W, K>::new_generic(W) -> TiffResult<Self>
+pub fn encoder::TiffEncoder<W, K>::new_image<C: encoder::colortype::ColorType>(&mut self, u32, u32) -> TiffResult<encoder::ImageEncoder<'_, W, C, K>>
+pub fn encoder::TiffEncoder<W, K>::with_compression(self, encoder::Compression) -> Self
+pub fn encoder::TiffEncoder<W, K>::with_predictor(self, encoder::Predictor) -> Self
+pub fn encoder::TiffEncoder<W, K>::write_image<C: encoder::colortype::ColorType>(&mut self, u32, u32, &[<C as encoder::colortype::ColorType>::Inner]) -> TiffResult<()> where [<C as encoder::colortype::ColorType>::Inner]: encoder::TiffValue
+pub fn encoder::TiffEncoder<W, encoder::TiffKindBig>::new_big(W) -> TiffResult<Self>
+pub fn encoder::TiffEncoder<W>::new(W) -> TiffResult<encoder::TiffEncoder<W, encoder::TiffKindStandard>>
+pub struct encoder::TiffKindBig
+pub struct encoder::TiffKindStandard
+pub trait encoder::TiffKind
+pub type encoder::TiffKind::OffsetArrayType: ?core::marker::Sized + encoder::TiffValue
+pub type encoder::TiffKind::OffsetType: core::convert::TryFrom<usize, Error = core::num::error::TryFromIntError> + core::convert::Into<u64> + encoder::TiffValue
+pub fn encoder::TiffKind::convert_offset(u64) -> TiffResult<Self::OffsetType>
+pub fn encoder::TiffKind::convert_slice(&[Self::OffsetType]) -> &Self::OffsetArrayType
+pub fn encoder::TiffKind::write_entry_count<W: core::io::write::Write>(&mut encoder::writer::TiffWriter<W>, usize) -> TiffResult<()>
+pub fn encoder::TiffKind::write_header<W: core::io::write::Write>(&mut encoder::writer::TiffWriter<W>) -> TiffResult<()>
+pub fn encoder::TiffKind::write_offset<W: core::io::write::Write>(&mut encoder::writer::TiffWriter<W>, u64) -> TiffResult<()>
+pub trait encoder::TiffValue
+pub const encoder::TiffValue::BYTE_LEN: u8
+pub const encoder::TiffValue::FIELD_TYPE: tags::Type
+pub fn encoder::TiffValue::bytes(&self) -> usize
+pub fn encoder::TiffValue::count(&self) -> usize
+pub fn encoder::TiffValue::data(&self) -> alloc::borrow::Cow<'_, [u8]>
+pub fn encoder::TiffValue::write<W: core::io::write::Write>(&self, &mut encoder::writer::TiffWriter<W>) -> TiffResult<()>
+pub const [T; N]::BYTE_LEN: u8
+pub const [T; N]::FIELD_TYPE: tags::Type
+pub fn [T; N]::bytes(&self) -> usize
+pub fn [T; N]::count(&self) -> usize
+pub fn [T; N]::data(&self) -> alloc::borrow::Cow<'_, [u8]>
+pub fn [T; N]::write<W: core::io::write::Write>(&self, &mut encoder::writer::TiffWriter<W>) -> TiffResult<()>
+pub type encoder::DeflateLevel = encoder::compression::DeflateLevel
+pub type encoder::Predictor = tags::Predictor
+pub mod tags
+pub enum tags::ByteOrder
+pub tags::ByteOrder::BigEndian
+pub tags::ByteOrder::LittleEndian
+pub fn tags::ByteOrder::convert(self, tags::Type, &mut [u8], tags::ByteOrder)
+pub const fn tags::ByteOrder::native() -> Self
+#[non_exhaustive] #[repr(u16)] pub enum tags::CompressionMethod
+pub tags::CompressionMethod::Deflate = 8
+pub tags::CompressionMethod::Fax3 = 3
+pub tags::CompressionMethod::Fax4 = 4
+pub tags::CompressionMethod::Huffman = 2
+pub tags::CompressionMethod::JPEG = 6
+pub tags::CompressionMethod::LZW = 5
+pub tags::CompressionMethod::ModernJPEG = 7
+pub tags::CompressionMethod::None = 1
+pub tags::CompressionMethod::OldDeflate = 32946
+pub tags::CompressionMethod::PackBits = 32773
+pub tags::CompressionMethod::SgiLog = 34676
+pub tags::CompressionMethod::SgiLog24 = 34677
+pub tags::CompressionMethod::Unknown(u16)
+pub tags::CompressionMethod::WebP = 50001
+pub tags::CompressionMethod::ZSTD = 50000
+pub const fn tags::CompressionMethod::from_u16(u16) -> core::option::Option<Self>
+pub const fn tags::CompressionMethod::from_u16_exhaustive(u16) -> Self
+pub const fn tags::CompressionMethod::to_u16(&self) -> u16
+#[non_exhaustive] #[repr(u16)] pub enum tags::ExtraSamples
+pub tags::ExtraSamples::AssociatedAlpha = 1
+pub tags::ExtraSamples::UnassociatedAlpha = 2
+pub tags::ExtraSamples::Unspecified = 0
+pub const fn tags::ExtraSamples::from_u16(u16) -> core::option::Option<Self>
+pub const fn tags::ExtraSamples::to_u16(&self) -> u16
+#[non_exhaustive] #[repr(u16)] pub enum tags::PhotometricInterpretation
+pub tags::PhotometricInterpretation::BlackIsZero = 1
+pub tags::PhotometricInterpretation::CIELab = 8
+pub tags::PhotometricInterpretation::CIELogL = 32844
+pub tags::PhotometricInterpretation::CIELogLuv = 32845
+pub tags::PhotometricInterpretation::CMYK = 5
+pub tags::PhotometricInterpretation::IccLab = 9
+pub tags::PhotometricInterpretation::ItuLab = 10
+pub tags::PhotometricInterpretation::RGB = 2
+pub tags::PhotometricInterpretation::RGBPalette = 3
+pub tags::PhotometricInterpretation::TransparencyMask = 4
+pub tags::PhotometricInterpretation::Unknown(u16)
+pub tags::PhotometricInterpretation::WhiteIsZero = 0
+pub tags::PhotometricInterpretation::YCbCr = 6
+pub const fn tags::PhotometricInterpretation::from_u16(u16) -> core::option::Option<Self>
+pub const fn tags::PhotometricInterpretation::from_u16_exhaustive(u16) -> Self
+pub const fn tags::PhotometricInterpretation::to_u16(&self) -> u16
+#[non_exhaustive] #[repr(u16)] pub enum tags::PlanarConfiguration
+pub tags::PlanarConfiguration::Chunky = 1
+pub tags::PlanarConfiguration::Planar = 2
+pub const fn tags::PlanarConfiguration::from_u16(u16) -> core::option::Option<Self>
+pub const fn tags::PlanarConfiguration::to_u16(&self) -> u16
+#[non_exhaustive] #[repr(u16)] pub enum tags::Predictor
+pub tags::Predictor::FloatingPoint = 3
+pub tags::Predictor::Horizontal = 2
+pub tags::Predictor::None = 1
+pub const fn tags::Predictor::from_u16(u16) -> core::option::Option<Self>
+pub const fn tags::Predictor::to_u16(&self) -> u16
+#[non_exhaustive] #[repr(u16)] pub enum tags::ResolutionUnit
+pub tags::ResolutionUnit::Centimeter = 3
+pub tags::ResolutionUnit::Inch = 2
+pub tags::ResolutionUnit::None = 1
+pub const fn tags::ResolutionUnit::from_u16(u16) -> core::option::Option<Self>
+pub const fn tags::ResolutionUnit::to_u16(&self) -> u16
+#[non_exhaustive] #[repr(u16)] pub enum tags::SampleFormat
+pub tags::SampleFormat::IEEEFP = 3
+pub tags::SampleFormat::Int = 2
+pub tags::SampleFormat::Uint = 1
+pub tags::SampleFormat::Unknown(u16)
+pub tags::SampleFormat::Void = 4
+pub const fn tags::SampleFormat::from_u16(u16) -> core::option::Option<Self>
+pub const fn tags::SampleFormat::from_u16_exhaustive(u16) -> Self
+pub const fn tags::SampleFormat::to_u16(&self) -> u16
+#[non_exhaustive] #[repr(u16)] pub enum tags::Tag
+pub tags::Tag::Artist = 315
+pub tags::Tag::BitsPerSample = 258
+pub tags::Tag::CellLength = 265
+pub tags::Tag::CellWidth = 264
+pub tags::Tag::ChromaPositioning = 531
+pub tags::Tag::ChromaSubsampling = 530
+pub tags::Tag::ColorMap = 320
+pub tags::Tag::Compression = 259
+pub tags::Tag::Copyright = 33432
+pub tags::Tag::DateTime = 306
+pub tags::Tag::ExifDirectory = 34665
+pub tags::Tag::ExifVersion = 36864
+pub tags::Tag::ExtraSamples = 338
+pub tags::Tag::FillOrder = 266
+pub tags::Tag::FreeByteCounts = 289
+pub tags::Tag::FreeOffsets = 288
+pub tags::Tag::GdalNodata = 42113
+pub tags::Tag::GeoAsciiParamsTag = 34737
+pub tags::Tag::GeoDoubleParamsTag = 34736
+pub tags::Tag::GeoKeyDirectoryTag = 34735
+pub tags::Tag::GpsDirectory = 34853
+pub tags::Tag::GrayResponseCurve = 291
+pub tags::Tag::GrayResponseUnit = 290
+pub tags::Tag::HostComputer = 316
+pub tags::Tag::IccProfile = 34675
+pub tags::Tag::ImageDescription = 270
+pub tags::Tag::ImageLength = 257
+pub tags::Tag::ImageWidth = 256
+pub tags::Tag::JPEGTables = 347
+pub tags::Tag::Make = 271
+pub tags::Tag::MaxSampleValue = 281
+pub tags::Tag::MinSampleValue = 280
+pub tags::Tag::Model = 272
+pub tags::Tag::ModelPixelScaleTag = 33550
+pub tags::Tag::ModelTiepointTag = 33922
+pub tags::Tag::ModelTransformationTag = 34264
+pub tags::Tag::NewSubfileType = 254
+pub tags::Tag::Orientation = 274
+pub tags::Tag::PhotometricInterpretation = 262
+pub tags::Tag::PlanarConfiguration = 284
+pub tags::Tag::Predictor = 317
+pub tags::Tag::ResolutionUnit = 296
+pub tags::Tag::RowsPerStrip = 278
+pub tags::Tag::SMaxSampleValue = 341
+pub tags::Tag::SMinSampleValue = 340
+pub tags::Tag::SampleFormat = 339
+pub tags::Tag::SamplesPerPixel = 277
+pub tags::Tag::Software = 305
+pub tags::Tag::StripByteCounts = 279
+pub tags::Tag::StripOffsets = 273
+pub tags::Tag::SubIfd = 330
+pub tags::Tag::SubfileType = 255
+pub tags::Tag::Threshholding = 263
+pub tags::Tag::TileByteCounts = 325
+pub tags::Tag::TileLength = 323
+pub tags::Tag::TileOffsets = 324
+pub tags::Tag::TileWidth = 322
+pub tags::Tag::Unknown(u16)
+pub tags::Tag::XResolution = 282
+pub tags::Tag::YResolution = 283
+pub const fn tags::Tag::from_u16(u16) -> core::option::Option<Self>
+pub const fn tags::Tag::from_u16_exhaustive(u16) -> Self
+pub const fn tags::Tag::to_u16(&self) -> u16
+pub enum tags::TiffVariant
+pub tags::TiffVariant::BigTiff
+pub tags::TiffVariant::Standard
+#[non_exhaustive] #[repr(u16)] pub enum tags::Type
+pub tags::Type::ASCII = 2
+pub tags::Type::BYTE = 1
+pub tags::Type::DOUBLE = 12
+pub tags::Type::FLOAT = 11
+pub tags::Type::IFD = 13
+pub tags::Type::IFD8 = 18
+pub tags::Type::LONG = 4
+pub tags::Type::LONG8 = 16
+pub tags::Type::RATIONAL = 5
+pub tags::Type::SBYTE = 6
+pub tags::Type::SHORT = 3
+pub tags::Type::SLONG = 9
+pub tags::Type::SLONG8 = 17
+pub tags::Type::SRATIONAL = 10
+pub tags::Type::SSHORT = 8
+pub tags::Type::UNDEFINED = 7
+pub const fn tags::Type::from_u16(u16) -> core::option::Option<Self>
+pub const fn tags::Type::to_u16(&self) -> u16
+pub struct tags::IfdPointer(pub u64)
+pub struct tags::ValueBuffer
+pub fn tags::ValueBuffer::as_bytes(&self) -> &[u8]
+pub fn tags::ValueBuffer::as_bytes_mut(&mut self) -> &mut [u8]
+pub fn tags::ValueBuffer::byte_order(&self) -> tags::ByteOrder
+pub fn tags::ValueBuffer::count(&self) -> u64
+pub fn tags::ValueBuffer::data_type(&self) -> tags::Type
+pub fn tags::ValueBuffer::empty(tags::Type) -> Self
+pub fn tags::ValueBuffer::from_value<T: encoder::TiffValue + ?core::marker::Sized>(&T) -> Self
+pub fn tags::ValueBuffer::set_byte_order(&mut self, tags::ByteOrder)
+pub fn tags::ValueBuffer::set_value<T: encoder::TiffValue + ?core::marker::Sized>(&mut self, &T)
+#[non_exhaustive] pub enum ColorType
+pub ColorType::CMYK(u8)
+pub ColorType::CMYKA(u8)
+pub ColorType::Gray(u8)
+pub ColorType::GrayA(u8)
+pub ColorType::Lab(u8)
+pub ColorType::Multiband
+pub ColorType::Multiband::bit_depth: u8
+pub ColorType::Multiband::num_samples: u16
+pub ColorType::Palette(u8)
+pub ColorType::RGB(u8)
+pub ColorType::RGBA(u8)
+pub ColorType::YCbCr(u8)
+pub fn ColorType::bit_depth(&self) -> u8
+pub fn ColorType::num_samples(&self) -> u16
+pub enum TiffError
+pub TiffError::FormatError(TiffFormatError)
+pub TiffError::IntSizeError
+pub TiffError::IoError(core::io::error::Error)
+pub TiffError::LimitsExceeded
+pub TiffError::UnsupportedError(TiffUnsupportedError)
+pub TiffError::UsageError(UsageError)
+#[non_exhaustive] pub enum TiffFormatError
+pub TiffFormatError::CompressedDataCorrupt(alloc::string::String)
+pub TiffFormatError::CycleInOffsets
+pub TiffFormatError::ImageFileDirectoryNotFound
+pub TiffFormatError::InconsistentSizesEncountered
+pub TiffFormatError::IncorrectChunkCount
+pub TiffFormatError::IncorrectChunkCount::expected: u32
+pub TiffFormatError::IncorrectChunkCount::found: u32
+pub TiffFormatError::InvalidCountForTag(tags::Tag, usize)
+pub TiffFormatError::InvalidDimensions(u32, u32)
+pub TiffFormatError::InvalidTag
+pub TiffFormatError::InvalidTagValueType(tags::Tag)
+pub TiffFormatError::InvalidTypeForTag
+pub TiffFormatError::RequiredTagNotFound(tags::Tag)
+pub TiffFormatError::SamplesPerPixelIsZero
+pub TiffFormatError::StripTileTagConflict
+pub TiffFormatError::TiffSignatureInvalid
+pub TiffFormatError::TiffSignatureNotFound
+pub TiffFormatError::UnknownPlanarConfiguration(u16)
+pub TiffFormatError::UnknownPredictor(u16)
+#[non_exhaustive] pub enum TiffUnsupportedError
+pub TiffUnsupportedError::ChromaSubsampling
+pub TiffUnsupportedError::FloatingPointPredictor(ColorType)
+pub TiffUnsupportedError::HorizontalPredictor(ColorType)
+pub TiffUnsupportedError::InconsistentBitsPerSample(alloc::vec::Vec<u8>)
+pub TiffUnsupportedError::InterpretationWithBits(tags::PhotometricInterpretation, alloc::vec::Vec<u8>)
+pub TiffUnsupportedError::MisalignedTileBoundaries
+pub TiffUnsupportedError::UnknownCompressionMethod
+pub TiffUnsupportedError::UnknownInterpretation
+pub TiffUnsupportedError::UnsupportedBitsPerChannel(u8)
+pub TiffUnsupportedError::UnsupportedColorType(ColorType)
+pub TiffUnsupportedError::UnsupportedCompressionMethod(tags::CompressionMethod)
+pub TiffUnsupportedError::UnsupportedDataType
+pub TiffUnsupportedError::UnsupportedInterpretation(tags::PhotometricInterpretation)
+pub TiffUnsupportedError::UnsupportedPlanarConfig(core::option::Option<tags::PlanarConfiguration>)
+pub TiffUnsupportedError::UnsupportedSampleDepth(u8)
+pub TiffUnsupportedError::UnsupportedSampleFormat(alloc::vec::Vec<tags::SampleFormat>)
+#[non_exhaustive] pub enum UsageError
+pub UsageError::ByteOrderMismatch
+pub UsageError::InsufficientOutputBufferSize
+pub UsageError::InsufficientOutputBufferSize::needed: usize
+pub UsageError::InsufficientOutputBufferSize::provided: usize
+pub UsageError::InsufficientOutputRowStride
+pub UsageError::InsufficientOutputRowStride::needed: usize
+pub UsageError::InsufficientOutputRowStride::requested: usize
+pub UsageError::InvalidChunkIndex(u32)
+pub UsageError::InvalidChunkType(decoder::ChunkType, decoder::ChunkType)
+pub UsageError::InvalidCodingUnit(u32, u32)
+pub UsageError::InvalidPlaneIndex(u16)
+pub UsageError::MismatchedEntryLength
+pub UsageError::MismatchedEntryLength::found: usize
+pub UsageError::MismatchedEntryLength::ty: tags::Type
+pub UsageError::PredictorCompressionMismatch
+pub UsageError::PredictorIncompatible
+pub UsageError::PredictorUnavailable
+pub UsageError::ReconfiguredAfterImageWrite
+pub UsageError::ZeroIfdPointer
+pub struct Directory
+pub fn Directory::contains(&self, tags::Tag) -> bool
+pub fn Directory::empty() -> Self
+pub fn Directory::extend(&mut self, impl core::iter::traits::collect::IntoIterator<Item = (tags::Tag, decoder::ifd::Entry)>)
+pub fn Directory::get(&self, tags::Tag) -> core::option::Option<&decoder::ifd::Entry>
+pub fn Directory::is_empty(&self) -> bool
+pub fn Directory::iter(&self) -> impl core::iter::traits::iterator::Iterator<Item = (tags::Tag, &decoder::ifd::Entry)> + '_
+pub fn Directory::len(&self) -> usize
+pub fn Directory::next(&self) -> core::option::Option<tags::IfdPointer>
+pub fn Directory::set_next(&mut self, core::option::Option<tags::IfdPointer>)
+pub type TiffResult<T> = core::result::Result<T, TiffError>
+
+## trait impls (103 types)
+
+&T: encoder::TiffValue
+ColorType: Clone, Copy, Debug, Eq, Hash, PartialEq
+Directory: Clone, Debug, FromIterator<(tags::Tag, decoder::ifd::Entry)>
+TiffError: Debug, Display, Error, From<TiffFormatError>, From<TiffUnsupportedError>, From<UsageError>, From<alloc::string::FromUtf8Error>, From<core::io::error::Error>, From<core::num::error::TryFromIntError>, From<core::str::error::Utf8Error>, From<weezl::error::LzwError>, From<zune_jpeg::errors::DecodeErrors>
+TiffFormatError: Clone, Debug, Display, Error, PartialEq
+TiffUnsupportedError: Clone, Debug, Display, Eq, Error, Hash, PartialEq
+UsageError: Debug, Display, Error
+[encoder::Ifd8]: encoder::TiffValue
+[encoder::Ifd]: encoder::TiffValue
+[encoder::Rational]: encoder::TiffValue
+[encoder::SRational]: encoder::TiffValue
+[f32]: encoder::TiffValue
+[f64]: encoder::TiffValue
+[i16]: encoder::TiffValue
+[i32]: encoder::TiffValue
+[i64]: encoder::TiffValue
+[i8]: encoder::TiffValue
+[tags::ExtraSamples]: encoder::TiffValue
+[tags::SampleFormat]: encoder::TiffValue
+[u16]: encoder::TiffValue
+[u32]: encoder::TiffValue
+[u64]: encoder::TiffValue
+[u8]: encoder::TiffValue
+decoder::BufferLayoutPreference: Clone, Debug
+decoder::ChunkType: Clone, Copy, Debug, PartialEq
+decoder::Decoder<R>: Debug
+decoder::DecodingSampleBuffer: Debug
+decoder::DecodingSampleType: Clone, Copy, Debug, Eq, Hash, PartialEq
+decoder::EntryBytesReader<'_, R>: Read, Seek
+decoder::Limits: Clone, Debug, Default
+decoder::TiffCodingUnit: Clone, Copy, Debug, Eq, Hash, PartialEq
+decoder::TiffHeader: Debug
+decoder::ifd::Entry: Clone, Debug
+decoder::ifd::Value: Clone, Debug, PartialEq
+encoder::Compression: Clone, Copy, Debug, Default, PartialEq
+encoder::DirectoryEncoder<'a, W, K>: Drop
+encoder::Ifd: Clone, Copy, Debug, Eq, PartialEq, encoder::TiffValue
+encoder::Ifd8: Clone, Copy, Debug, Eq, PartialEq, encoder::TiffValue
+encoder::ImageEncoder<'a, W, C, K>: Drop
+encoder::Rational: Clone, Copy, Debug, encoder::TiffValue
+encoder::SRational: Clone, Copy, Debug, encoder::TiffValue
+encoder::TiffKindBig: encoder::TiffKind
+encoder::TiffKindStandard: encoder::TiffKind
+encoder::colortype::CMYK16: encoder::colortype::ColorType
+encoder::colortype::CMYK32: encoder::colortype::ColorType
+encoder::colortype::CMYK32Float: encoder::colortype::ColorType
+encoder::colortype::CMYK64: encoder::colortype::ColorType
+encoder::colortype::CMYK64Float: encoder::colortype::ColorType
+encoder::colortype::CMYK8: encoder::colortype::ColorType
+encoder::colortype::CMYKA8: encoder::colortype::ColorType
+encoder::colortype::Gray16: encoder::colortype::ColorType
+encoder::colortype::Gray32: encoder::colortype::ColorType
+encoder::colortype::Gray32Float: encoder::colortype::ColorType
+encoder::colortype::Gray64: encoder::colortype::ColorType
+encoder::colortype::Gray64Float: encoder::colortype::ColorType
+encoder::colortype::Gray8: encoder::colortype::ColorType
+encoder::colortype::GrayI16: encoder::colortype::ColorType
+encoder::colortype::GrayI32: encoder::colortype::ColorType
+encoder::colortype::GrayI64: encoder::colortype::ColorType
+encoder::colortype::GrayI8: encoder::colortype::ColorType
+encoder::colortype::RGB16: encoder::colortype::ColorType
+encoder::colortype::RGB32: encoder::colortype::ColorType
+encoder::colortype::RGB32Float: encoder::colortype::ColorType
+encoder::colortype::RGB64: encoder::colortype::ColorType
+encoder::colortype::RGB64Float: encoder::colortype::ColorType
+encoder::colortype::RGB8: encoder::colortype::ColorType
+encoder::colortype::RGBA16: encoder::colortype::ColorType
+encoder::colortype::RGBA32: encoder::colortype::ColorType
+encoder::colortype::RGBA32Float: encoder::colortype::ColorType
+encoder::colortype::RGBA64: encoder::colortype::ColorType
+encoder::colortype::RGBA64Float: encoder::colortype::ColorType
+encoder::colortype::RGBA8: encoder::colortype::ColorType
+encoder::colortype::YCbCr8: encoder::colortype::ColorType
+encoder::compression::Compressor: Default, encoder::compression::CompressionAlgorithm
+encoder::compression::Deflate: Clone, Copy, Debug, Default, encoder::compression::Compression, encoder::compression::CompressionAlgorithm
+encoder::compression::DeflateLevel: Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd
+encoder::compression::Lzw: Clone, Copy, Debug, Default, Eq, PartialEq, encoder::compression::Compression, encoder::compression::CompressionAlgorithm
+encoder::compression::Packbits: Clone, Copy, Debug, Default, Eq, PartialEq, encoder::compression::Compression, encoder::compression::CompressionAlgorithm
+encoder::compression::Uncompressed: Clone, Copy, Debug, Default, Eq, PartialEq, encoder::compression::Compression, encoder::compression::CompressionAlgorithm
+f32: encoder::TiffValue
+f64: encoder::TiffValue
+i16: encoder::TiffValue
+i32: encoder::TiffValue
+i64: encoder::TiffValue
+i8: encoder::TiffValue
+str: encoder::TiffValue
+tags::ByteOrder: Clone, Copy, Debug, Eq, PartialEq
+tags::CompressionMethod: Clone, Copy, Debug, Eq, Hash, PartialEq, encoder::TiffValue
+tags::ExtraSamples: Clone, Copy, Debug, Eq, Hash, PartialEq
+tags::IfdPointer: Clone, Copy, Debug, Eq, Hash, LowerHex, PartialEq, UpperHex
+tags::PhotometricInterpretation: Clone, Copy, Debug, Eq, Hash, PartialEq, encoder::TiffValue
+tags::PlanarConfiguration: Clone, Copy, Debug, Eq, Hash, PartialEq, encoder::TiffValue
+tags::Predictor: Clone, Copy, Debug, Eq, Hash, PartialEq, encoder::TiffValue
+tags::ResolutionUnit: Clone, Copy, Debug, Eq, Hash, PartialEq, encoder::TiffValue
+tags::SampleFormat: Clone, Copy, Debug, Eq, Hash, PartialEq
+tags::Tag: Clone, Copy, Debug, Eq, Hash, PartialEq
+tags::TiffVariant: Clone, Copy, Debug, Eq, PartialEq
+tags::Type: Clone, Copy, Debug, Eq, Hash, PartialEq
+tags::ValueBuffer: Default
+u16: encoder::TiffValue
+u32: encoder::TiffValue
+u64: encoder::TiffValue
+u8: encoder::TiffValue
+impl<K: core::clone::Clone + encoder::TiffKind> core::clone::Clone for encoder::DirectoryOffset<K> where <K as encoder::TiffKind>::OffsetType: core::clone::Clone
+impl<K: core::cmp::Eq + encoder::TiffKind> core::cmp::Eq for encoder::DirectoryOffset<K> where <K as encoder::TiffKind>::OffsetType: core::cmp::Eq
+impl<K: core::cmp::PartialEq + encoder::TiffKind> core::cmp::PartialEq for encoder::DirectoryOffset<K> where <K as encoder::TiffKind>::OffsetType: core::cmp::PartialEq
+impl<K: core::fmt::Debug + encoder::TiffKind> core::fmt::Debug for encoder::DirectoryOffset<K> where <K as encoder::TiffKind>::OffsetType: core::fmt::Debug
+impl<K: core::hash::Hash + encoder::TiffKind> core::hash::Hash for encoder::DirectoryOffset<K> where <K as encoder::TiffKind>::OffsetType: core::hash::Hash
+impl<K: core::marker::Copy + encoder::TiffKind> core::marker::Copy for encoder::DirectoryOffset<K> where <K as encoder::TiffKind>::OffsetType: core::marker::Copy
+impl<T, const N: usize> encoder::TiffValue for [T; N] where [T]: encoder::TiffValue
+
+## auto traits
+
+70 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+TiffError: !RefUnwindSafe !UnwindSafe
+decoder::Decoder<R>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+decoder::DecodingSampleSlice<'a>: !UnwindSafe
+decoder::EntryBytesReader<'lt, R>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+decoder::IfdDecoder<'lt>: !RefUnwindSafe !Send !Sync !UnwindSafe
+encoder::DirectoryEncoder<'a, W, K>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+encoder::DirectoryOffset<K>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+encoder::ImageEncoder<'a, W, C, K>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+encoder::TiffEncoder<W, K>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe

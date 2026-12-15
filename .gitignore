@@ -2,4 +2,23 @@
 /target/
 **/*.rs.bk
 Cargo.lock
+# apidoc/ snapshot runner: its target dir is ignored, its lockfile is
+# committed (negation must follow the global Cargo.lock ignore above).
+apidoc/target/
+!apidoc/Cargo.lock
 tests/benches/corpus/
+
+# Tooling noise
+.superwork/
+.claude/
+copter-report/
+.zenbench/
+.external-cache/
+Cargo.toml.original.txt
+*.rs.local
+*.profraw
+*.profdata
+perf.data
+perf.data.old
+fuzz-*.log
+.workongoing
