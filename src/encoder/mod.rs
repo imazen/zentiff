@@ -76,9 +76,7 @@ impl Compression {
             #[cfg(feature = "lzw")]
             Compression::Lzw => compression::Lzw {}.get_algorithm(),
             #[cfg(feature = "deflate")]
-            Compression::Deflate(level) => {
-                compression::Deflate::with_level(*level).get_algorithm()
-            }
+            Compression::Deflate(level) => compression::Deflate::with_level(*level).get_algorithm(),
             Compression::Packbits => compression::Packbits {}.get_algorithm(),
         }
     }
@@ -795,20 +793,21 @@ impl<'a, W: 'a + Write + Seek, T: ColorType, K: TiffKind> ImageEncoder<'a, W, T,
             .into());
         }
 
-        // Write the (possible compressed) data to the encoder.
+        // Prediction goes back one full pixel, including extra samples.
+        let samples_per_pixel = T::BITS_PER_SAMPLE.len() + self.extra_samples.len();
         let offset = match self.predictor {
             Predictor::None => self.encoder.write_data(value)?,
             Predictor::Horizontal => {
                 let mut row_result = Vec::with_capacity(value.len());
                 for row in value.chunks_exact(self.row_samples as usize) {
-                    T::horizontal_predict(row, &mut row_result);
+                    T::horizontal_predict(row, samples_per_pixel, &mut row_result);
                 }
                 self.encoder.write_data(row_result.as_slice())?
             }
             Predictor::FloatingPoint => {
                 let mut row_result = Vec::with_capacity(std::mem::size_of_val(value));
                 for row in value.chunks_exact(self.row_samples as usize) {
-                    T::floating_point_predict(row, &mut row_result);
+                    T::floating_point_predict(row, samples_per_pixel, &mut row_result);
                 }
                 self.encoder.write_data(row_result.as_slice())?
             }
@@ -1183,4 +1182,58 @@ fn directory_offset_new_equivalent_to_writing() {
     assert_eq!(synth.pointer, dir_extent.pointer);
     assert_eq!(synth.offset, dir_extent.offset);
     assert_eq!(synth.ifd_chain, dir_extent.ifd_chain);
+}
+
+#[cfg(all(test, feature = "lzw"))]
+mod predictor_extra_sample_tests {
+    use super::*;
+    use crate::tiff::decoder::{Decoder, DecodingSampleBuffer};
+    use std::io::Cursor;
+
+    #[test]
+    fn horizontal_predictor_preserves_gray_and_extra_sample() {
+        let pixels = [11, 207, 39, 92, 40, 188];
+        let mut file = Cursor::new(Vec::new());
+        let mut encoder = TiffEncoder::new(&mut file)
+            .unwrap()
+            .with_compression(Compression::Lzw)
+            .with_predictor(Predictor::Horizontal);
+        let mut image = encoder.new_image::<colortype::Gray8>(3, 1).unwrap();
+        image
+            .extra_samples(&[ExtraSamples::UnassociatedAlpha])
+            .unwrap();
+        image.write_data(&pixels).unwrap();
+
+        let mut decoder = Decoder::open(Cursor::new(file.into_inner())).unwrap();
+        decoder.next_image().unwrap();
+        let DecodingSampleBuffer::U8(decoded) = decoder.read_image().unwrap() else {
+            panic!("expected gray and alpha u8 samples");
+        };
+        assert_eq!(decoded, pixels);
+    }
+
+    #[test]
+    fn floating_predictor_preserves_gray_and_extra_sample() {
+        let pixels = [0.25f32, 0.8, -0.0, 0.15, 0.6, 0.7];
+        let mut file = Cursor::new(Vec::new());
+        let mut encoder = TiffEncoder::new(&mut file)
+            .unwrap()
+            .with_compression(Compression::Lzw)
+            .with_predictor(Predictor::FloatingPoint);
+        let mut image = encoder.new_image::<colortype::Gray32Float>(3, 1).unwrap();
+        image
+            .extra_samples(&[ExtraSamples::UnassociatedAlpha])
+            .unwrap();
+        image.write_data(&pixels).unwrap();
+
+        let mut decoder = Decoder::open(Cursor::new(file.into_inner())).unwrap();
+        decoder.next_image().unwrap();
+        let DecodingSampleBuffer::F32(decoded) = decoder.read_image().unwrap() else {
+            panic!("expected gray and alpha f32 samples");
+        };
+        assert!(decoded
+            .into_iter()
+            .map(f32::to_bits)
+            .eq(pixels.map(f32::to_bits)));
+    }
 }

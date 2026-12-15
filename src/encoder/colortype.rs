@@ -94,15 +94,13 @@ fp_predict!(fp_predict_f64, f64);
 
 macro_rules! integer_horizontal_predict {
     () => {
-        fn horizontal_predict(row: &[Self::Inner], result: &mut Vec<Self::Inner>) {
-            let sample_size = Self::SAMPLE_FORMAT.len();
-
-            if row.len() < sample_size {
+        fn horizontal_predict(row: &[Self::Inner], samples: usize, result: &mut Vec<Self::Inner>) {
+            if row.len() < samples {
                 debug_assert!(false);
                 return;
             }
 
-            let (start, rest) = row.split_at(sample_size);
+            let (start, rest) = row.split_at(samples);
 
             result.extend_from_slice(start);
             if result.capacity() - result.len() < rest.len() {
@@ -116,7 +114,7 @@ macro_rules! integer_horizontal_predict {
             );
         }
 
-        fn floating_point_predict(_: &[Self::Inner], _: &mut Vec<u8>) {
+        fn floating_point_predict(_: &[Self::Inner], _: usize, _: &mut Vec<u8>) {
             unreachable!("floating-point predictor is only valid for floating-point sample types")
         }
     };
@@ -133,7 +131,8 @@ pub trait ColorType {
     /// The value of the tiff tag `SampleFormat`
     const SAMPLE_FORMAT: &'static [SampleFormat];
 
-    fn horizontal_predict(row: &[Self::Inner], result: &mut Vec<Self::Inner>);
+    /// Encode one row with the full sample stride, including ExtraSamples.
+    fn horizontal_predict(row: &[Self::Inner], samples: usize, result: &mut Vec<Self::Inner>);
 
     /// Apply floating-point predictor encoding to a row of samples.
     /// This is only implemented for floating-point types; integer types will panic.
@@ -143,7 +142,7 @@ pub trait ColorType {
     /// rejects `Predictor::FloatingPoint` for non-IEEEFP sample formats before
     /// this is called, so the default is reached only by a custom float
     /// colortype that opts into the predictor without implementing it.
-    fn floating_point_predict(_row: &[Self::Inner], _result: &mut Vec<u8>) {
+    fn floating_point_predict(_row: &[Self::Inner], _samples: usize, _result: &mut Vec<u8>) {
         unreachable!("floating-point predictor is not implemented for this colortype")
     }
 }
@@ -215,12 +214,12 @@ impl ColorType for Gray32Float {
     const BITS_PER_SAMPLE: &'static [u16] = &[32];
     const SAMPLE_FORMAT: &'static [SampleFormat] = &[SampleFormat::IEEEFP];
 
-    fn horizontal_predict(_: &[Self::Inner], _: &mut Vec<Self::Inner>) {
+    fn horizontal_predict(_: &[Self::Inner], _: usize, _: &mut Vec<Self::Inner>) {
         unreachable!("horizontal predictor is not valid for floating-point sample types")
     }
 
-    fn floating_point_predict(row: &[Self::Inner], result: &mut Vec<u8>) {
-        fp_predict_f32(row, Self::SAMPLE_FORMAT.len(), result)
+    fn floating_point_predict(row: &[Self::Inner], samples: usize, result: &mut Vec<u8>) {
+        fp_predict_f32(row, samples, result)
     }
 }
 
@@ -251,12 +250,12 @@ impl ColorType for Gray64Float {
     const BITS_PER_SAMPLE: &'static [u16] = &[64];
     const SAMPLE_FORMAT: &'static [SampleFormat] = &[SampleFormat::IEEEFP];
 
-    fn horizontal_predict(_: &[Self::Inner], _: &mut Vec<Self::Inner>) {
+    fn horizontal_predict(_: &[Self::Inner], _: usize, _: &mut Vec<Self::Inner>) {
         unreachable!("horizontal predictor is not valid for floating-point sample types")
     }
 
-    fn floating_point_predict(row: &[Self::Inner], result: &mut Vec<u8>) {
-        fp_predict_f64(row, Self::SAMPLE_FORMAT.len(), result)
+    fn floating_point_predict(row: &[Self::Inner], samples: usize, result: &mut Vec<u8>) {
+        fp_predict_f64(row, samples, result)
     }
 }
 
@@ -297,12 +296,12 @@ impl ColorType for RGB32Float {
     const BITS_PER_SAMPLE: &'static [u16] = &[32, 32, 32];
     const SAMPLE_FORMAT: &'static [SampleFormat] = &[SampleFormat::IEEEFP; 3];
 
-    fn horizontal_predict(_: &[Self::Inner], _: &mut Vec<Self::Inner>) {
+    fn horizontal_predict(_: &[Self::Inner], _: usize, _: &mut Vec<Self::Inner>) {
         unreachable!("horizontal predictor is not valid for floating-point sample types")
     }
 
-    fn floating_point_predict(row: &[Self::Inner], result: &mut Vec<u8>) {
-        fp_predict_f32(row, Self::SAMPLE_FORMAT.len(), result)
+    fn floating_point_predict(row: &[Self::Inner], samples: usize, result: &mut Vec<u8>) {
+        fp_predict_f32(row, samples, result)
     }
 }
 
@@ -323,12 +322,12 @@ impl ColorType for RGB64Float {
     const BITS_PER_SAMPLE: &'static [u16] = &[64, 64, 64];
     const SAMPLE_FORMAT: &'static [SampleFormat] = &[SampleFormat::IEEEFP; 3];
 
-    fn horizontal_predict(_: &[Self::Inner], _: &mut Vec<Self::Inner>) {
+    fn horizontal_predict(_: &[Self::Inner], _: usize, _: &mut Vec<Self::Inner>) {
         unreachable!("horizontal predictor is not valid for floating-point sample types")
     }
 
-    fn floating_point_predict(row: &[Self::Inner], result: &mut Vec<u8>) {
-        fp_predict_f64(row, Self::SAMPLE_FORMAT.len(), result)
+    fn floating_point_predict(row: &[Self::Inner], samples: usize, result: &mut Vec<u8>) {
+        fp_predict_f64(row, samples, result)
     }
 }
 
@@ -369,12 +368,12 @@ impl ColorType for RGBA32Float {
     const BITS_PER_SAMPLE: &'static [u16] = &[32, 32, 32, 32];
     const SAMPLE_FORMAT: &'static [SampleFormat] = &[SampleFormat::IEEEFP; 4];
 
-    fn horizontal_predict(_: &[Self::Inner], _: &mut Vec<Self::Inner>) {
+    fn horizontal_predict(_: &[Self::Inner], _: usize, _: &mut Vec<Self::Inner>) {
         unreachable!("horizontal predictor is not valid for floating-point sample types")
     }
 
-    fn floating_point_predict(row: &[Self::Inner], result: &mut Vec<u8>) {
-        fp_predict_f32(row, Self::SAMPLE_FORMAT.len(), result)
+    fn floating_point_predict(row: &[Self::Inner], samples: usize, result: &mut Vec<u8>) {
+        fp_predict_f32(row, samples, result)
     }
 }
 
@@ -395,12 +394,12 @@ impl ColorType for RGBA64Float {
     const BITS_PER_SAMPLE: &'static [u16] = &[64, 64, 64, 64];
     const SAMPLE_FORMAT: &'static [SampleFormat] = &[SampleFormat::IEEEFP; 4];
 
-    fn horizontal_predict(_: &[Self::Inner], _: &mut Vec<Self::Inner>) {
+    fn horizontal_predict(_: &[Self::Inner], _: usize, _: &mut Vec<Self::Inner>) {
         unreachable!("horizontal predictor is not valid for floating-point sample types")
     }
 
-    fn floating_point_predict(row: &[Self::Inner], result: &mut Vec<u8>) {
-        fp_predict_f64(row, Self::SAMPLE_FORMAT.len(), result)
+    fn floating_point_predict(row: &[Self::Inner], samples: usize, result: &mut Vec<u8>) {
+        fp_predict_f64(row, samples, result)
     }
 }
 
@@ -441,12 +440,12 @@ impl ColorType for CMYK32Float {
     const BITS_PER_SAMPLE: &'static [u16] = &[32, 32, 32, 32];
     const SAMPLE_FORMAT: &'static [SampleFormat] = &[SampleFormat::IEEEFP; 4];
 
-    fn horizontal_predict(_: &[Self::Inner], _: &mut Vec<Self::Inner>) {
+    fn horizontal_predict(_: &[Self::Inner], _: usize, _: &mut Vec<Self::Inner>) {
         unreachable!("horizontal predictor is not valid for floating-point sample types")
     }
 
-    fn floating_point_predict(row: &[Self::Inner], result: &mut Vec<u8>) {
-        fp_predict_f32(row, Self::SAMPLE_FORMAT.len(), result)
+    fn floating_point_predict(row: &[Self::Inner], samples: usize, result: &mut Vec<u8>) {
+        fp_predict_f32(row, samples, result)
     }
 }
 
@@ -467,12 +466,12 @@ impl ColorType for CMYK64Float {
     const BITS_PER_SAMPLE: &'static [u16] = &[64, 64, 64, 64];
     const SAMPLE_FORMAT: &'static [SampleFormat] = &[SampleFormat::IEEEFP; 4];
 
-    fn horizontal_predict(_: &[Self::Inner], _: &mut Vec<Self::Inner>) {
+    fn horizontal_predict(_: &[Self::Inner], _: usize, _: &mut Vec<Self::Inner>) {
         unreachable!("horizontal predictor is not valid for floating-point sample types")
     }
 
-    fn floating_point_predict(row: &[Self::Inner], result: &mut Vec<u8>) {
-        fp_predict_f64(row, Self::SAMPLE_FORMAT.len(), result)
+    fn floating_point_predict(row: &[Self::Inner], samples: usize, result: &mut Vec<u8>) {
+        fp_predict_f64(row, samples, result)
     }
 }
 
