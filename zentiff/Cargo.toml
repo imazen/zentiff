@@ -1,0 +1,122 @@
+[package]
+name = "zentiff"
+version = "0.1.2"
+edition = "2024"
+rust-version = "1.99"
+license = "AGPL-3.0-only OR LicenseRef-Imazen-Commercial"
+description = "TIFF decoding and encoding wrapper with zenpixels integration"
+categories = ["multimedia::images", "multimedia::encoding"]
+keywords = ["tiff", "image", "decoder", "encoder", "codec"]
+repository = "https://github.com/imazen/zenextras"
+documentation = "https://docs.rs/zentiff"
+readme = "README.crates.md"
+include = ["/src/**", "/README.crates.md", "/CHANGELOG.md", "/LICENSE*", "/tests/**/*.rs", "/tests/**/*.hex", "/examples/**/*.rs"]
+
+[dependencies]
+tiff = { version = "0.11.3", default-features = false }
+# CCITT Group 3 and 4 use the upstream TIFF presets and slice decoder.
+fax = { git = "https://github.com/pdf-rs/fax", rev = "b05f0d3b347592233099dcd73519a2d3fe551841", default-features = false, optional = true }
+thiserror = { version = "2.0.21", default-features = false }
+whereat = { version = "0.1.5", default-features = false }
+enough = { version = "0.4.5", default-features = false }
+zenpixels = { version = ">=0.6.0, <0.7.0", default-features = false, features = ["icc"] }
+zencodec = { version = ">=0.2.0, <0.3.0", optional = true }
+zenmeta = { version = "0.1.0", default-features = false, optional = true }
+# Two zencodec-adapter uses, gated under `zencodec` so the no_std core stays
+# dependency-free: (1) orientation baking (apply_orientation) for the bake
+# path — image-tiff itself has no orientation bake (see decode.rs Orientation
+# TODO), so the adapter resolves OrientationHint by physically rotating the
+# decoded buffer; (2) synthesizing an ICC profile from CICP primaries when
+# lowering a CICP-only source for a format (TIFF) with no CICP carrier.
+zenpixels-convert = { version = "0.6.2", default-features = false, optional = true }
+bytemuck = { version = "1.25.2", default-features = false, features = ["extern_crate_alloc"] }
+# JPEG pages (Compression 7) through zenjpeg, byte-exact with libjpeg-turbo (islow IDCT,
+# fancy upsampling, its YCbCr->RGB tables).
+zenjpeg = { version = "0.9.1", default-features = false, optional = true }
+
+[dev-dependencies]
+codec-corpus = "1.1.0"
+# Interleaved paired-statistics bench harness (workspace standard). Dev-only —
+# consumers never build it. Drives benches/channel_expand.rs.
+zenbench = "0.1.12"
+# Build TIFF fixtures with a native EXIF Orientation tag (tag 274) for the
+# zencodec adapter's orientation tests — image-tiff is already a normal dep,
+# but not re-exported, so the tests reach it directly.
+tiff = { version = "0.11.3", default-features = false }
+# zencodec conformance harness. Provides check_decode_truncation_series
+# (EOF/truncation).
+zencodec-testkit = ">=0.2.0, <0.3.0"
+zencodec-io = "0.1.0"
+
+[features]
+default = ["std", "deflate", "lzw"]
+all-codecs = ["deflate", "fax", "jpeg", "lzw", "webp", "zstd", "zenjpeg"]
+std = ["tiff/default", "fax", "enough/std", "whereat/std"]
+deflate = ["tiff/deflate"]
+# Keep the image-tiff backend for CCITT RLE and word-aligned RLE.
+fax = ["dep:fax", "tiff/fax"]
+jpeg = ["tiff/jpeg"]
+# Decode 8- and 12-bit gray, RGB and YCbCr JPEG pages with zenjpeg instead of image-tiff's
+# zune-jpeg: matching libtiff with libjpeg-turbo (12-bit through zenjpeg's `extended-jpeg`,
+# which also brings arithmetic coding and lossless JPEG). Other JPEG pages keep using `jpeg`.
+zenjpeg = ["std", "dep:zenjpeg", "zenjpeg/extended-jpeg"]
+lzw = ["tiff/lzw"]
+webp = ["tiff/webp"]
+zstd = ["tiff/zstd"]
+# `zencodec/std` is requested unconditionally here (not tied to zentiff's own
+# `std` feature) because zentiff always links `std` (see `extern crate std;` in
+# lib.rs) and `TiffError::Io` always holds a real `std::io::Error` — this just
+# unlocks zencodec's `CodecIoKind::from(&std::io::Error)` so the `Io` category
+# preserves the real `ErrorKind` instead of falling back to `CodecIoKind::opaque()`.
+# `icc-db`: the bundled profiles that let a CICP-only source (PQ, HLG, wide
+# gamut) be written as ICC, TIFF's only colour carrier, without a CMS.
+zencodec = ["dep:zencodec", "dep:zenmeta", "dep:zenpixels-convert", "zenpixels-convert/icc-db", "zencodec/std"]
+inventory = ["zencodec", "zenmeta/inventory"]
+collections = ["zencodec", "zenmeta/inventory"]
+# Palette TIFF expansion. zentiff reads ColorMap with `find_tag`, which
+# 0.11.3 has, but crates.io tiff 0.11.3 rejects palette images before that;
+# image-tiff main (and the workspace's fork pin) decodes them. Enable by
+# default once a tiff release decodes palettes. Not in all-codecs or default.
+_palette = []
+# Expert-only cross-codec uniformity knobs. Pure visibility gate (no deps):
+# exposes `InternalParams` + `TiffEncodeConfig::with_internal_params`, mirroring
+# `zenjpeg`'s `__expert` feature so a single picker model can drive every zen
+# codec with one Option-bundle shape. No new tunables — the fields route
+# through existing public builder setters.
+__expert = []
+
+[package.metadata.docs.rs]
+features = ["all-codecs", "zencodec"]
+
+[profile.test]
+opt-level = 2
+
+# Heaptrack allocation-profiling harness for the decode-from-bytes path.
+# Decode works with default features; the synthetic fixture uses the `tiff`
+# dev-dependency encoder. No extra features needed.
+[[example]]
+name = "heaptrack_decode"
+
+[[bench]]
+name = "channel_expand"
+harness = false
+
+[[bench]]
+name = "arm_decode"
+harness = false
+
+[[test]]
+name = "inventory"
+required-features = ["inventory"]
+
+[[test]]
+name = "inventory_feature"
+required-features = ["zencodec"]
+
+[[example]]
+name = "inventory_dump"
+required-features = ["inventory"]
+
+[[example]]
+name = "inventory_stress"
+required-features = ["inventory"]
