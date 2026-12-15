@@ -1,0 +1,81 @@
+# zentiff public API — additions from non-default features
+# features: all-codecs,collections,deflate,fax,inventory,jpeg,lzw,std,webp,zencodec,zenjpeg,zstd,zstd-safe-rust
+# (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
+# Encodings: crate-name prefix stripped; auto traits collapse to a
+# count + exceptions; trait impls collapse to one roster line per
+# type (method signatures live at the trait definition); blanket
+# impls omitted; re-export duplicates annotated `[also: path]`.
+# DO NOT EDIT BY HAND — commit regenerated changes with the code.
+
+## summary
+#
+#   pub modules                                 2
+#   pub types (struct/enum/trait/alias)         9
+#   pub consts/statics                          8
+#   free functions                              1
+#   inherent methods                            8
+#   enum variants                               2
+#   trait roster entries (type × trait)        49
+#   auto-trait-complete types                   4
+#   auto-trait exceptions                       5
+#
+# per-module pub lines:
+#   (root)                           12
+#   codec                            16
+#   collection                        2
+
+## items (30 lines)
+
+pub mod codec
+pub struct codec::TiffCodecDecoder<'a>
+pub struct codec::TiffCodecEncoder
+#[non_exhaustive] pub struct codec::TiffCustomParams
+pub const fn codec::TiffCustomParams::big_tiff(&self) -> core::option::Option<bool>
+pub const fn codec::TiffCustomParams::compression(&self) -> core::option::Option<Compression>
+pub const fn codec::TiffCustomParams::new() -> Self
+pub const fn codec::TiffCustomParams::predictor(&self) -> core::option::Option<Predictor>
+pub const fn codec::TiffCustomParams::with_big_tiff(self, bool) -> Self
+pub const fn codec::TiffCustomParams::with_compression(self, Compression) -> Self
+pub const fn codec::TiffCustomParams::with_predictor(self, Predictor) -> Self
+pub struct codec::TiffDecodeJob
+pub struct codec::TiffDecoderCodecConfig
+pub fn codec::TiffDecoderCodecConfig::from_config(TiffDecodeConfig) -> Self
+pub fn codec::TiffDecoderCodecConfig::inner(&self) -> &TiffDecodeConfig
+pub fn codec::TiffDecoderCodecConfig::inner_mut(&mut self) -> &mut TiffDecodeConfig
+pub fn codec::TiffDecoderCodecConfig::new() -> Self
+pub struct codec::TiffEncodeJob
+pub struct codec::TiffEncoderCodecConfig
+pub fn codec::TiffEncoderCodecConfig::from_config(TiffEncodeConfig) -> Self
+pub fn codec::TiffEncoderCodecConfig::inner(&self) -> &TiffEncodeConfig
+pub fn codec::TiffEncoderCodecConfig::inner_mut(&mut self) -> &mut TiffEncodeConfig
+pub fn codec::TiffEncoderCodecConfig::new() -> Self
+pub struct codec::TiffSourceEncoding
+pub mod collection
+#[non_exhaustive] pub struct collection::TiffCollectionFactory
+pub const fn collection::TiffCollectionFactory::new() -> Self
+pub fn collection::encode_pages(impl core::iter::traits::collect::IntoIterator<Item = core::result::Result<zencodec::image::ImageOutput, zencodec::collection::Cause>>, &TiffEncodeConfig, &dyn enough::Stop) -> core::result::Result<alloc::vec::Vec<u8>, zencodec::collection::Cause>
+pub TiffError::Limit(zencodec::limits::LimitExceeded)
+pub TiffError::Unsupported(zencodec::capabilities::UnsupportedOperation)
+
+## trait impls (11 types)
+
+TiffError: From<zencodec::capabilities::UnsupportedOperation>, From<zencodec::limits::LimitExceeded>, zencodec::error::CategorizedError
+codec::TiffCodecDecoder<'_>: zencodec::traits::decoder::Decode
+codec::TiffCodecDecoder<'a>: Forget, Move
+codec::TiffCodecEncoder: Forget, Move, zencodec::traits::encoder::Encoder
+codec::TiffCustomParams: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq, zencodec::operating_point::CustomCodecParams
+codec::TiffDecodeJob: Forget, Move, zencodec::traits::decoding::DecodeJob<'a>
+codec::TiffDecoderCodecConfig: Clone, Debug, Default, Forget, Move, zencodec::traits::decoding::DecoderConfig
+codec::TiffEncodeJob: Forget, Move, zencodec::traits::encoding::EncodeJob
+codec::TiffEncoderCodecConfig: Clone, Debug, Default, Forget, Move, zencodec::traits::encoding::EncoderConfig
+codec::TiffSourceEncoding: Clone, Copy, Debug, Forget, Move, zencodec::detect::SourceEncodingDetails
+collection::TiffCollectionFactory: Clone, Copy, Debug, Default, Forget, Move, zencodec::collection::factory::CollectionFactory
+
+## auto traits
+
+4 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+codec::TiffCodecDecoder<'a>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+codec::TiffCodecEncoder: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+codec::TiffDecodeJob: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+codec::TiffEncodeJob: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+codec::TiffEncoderCodecConfig: !Freeze !Send !Sync !Unpin !UnwindSafe

@@ -1,0 +1,167 @@
+# zentiff public API — supported surface (default features)
+# (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
+# Encodings: crate-name prefix stripped; auto traits collapse to a
+# count + exceptions; trait impls collapse to one roster line per
+# type (method signatures live at the trait definition); blanket
+# impls omitted; re-export duplicates annotated `[also: path]`.
+# DO NOT EDIT BY HAND — commit regenerated changes with the code.
+#
+# files: zentiff.txt 132 lines (supported surface) | zentiff.features.txt 47 added (features: all-codecs,collections,deflate,fax,inventory,jpeg,lzw,std,webp,zencodec,zenjpeg,zstd,zstd-safe-rust) | zentiff.internal.txt 19 lines (9 hidden + 42 excluded-feature)
+
+## summary
+#
+#   pub modules                                 2
+#   pub types (struct/enum/trait/alias)        13
+#   pub consts/statics                          7
+#   free functions                             10
+#   inherent methods                           11
+#   struct fields                              44
+#   enum variants                              26
+#   trait roster entries (type × trait)        64
+#   auto-trait-complete types                   6
+#   auto-trait exceptions                       6
+#
+# per-module pub lines:
+#   (root)                           86
+#   sweep                            27
+
+## items (113 lines)
+
+pub mod zentiff
+pub mod sweep
+pub struct sweep::SweepAxes
+pub sweep::SweepAxes::big_tiff: alloc::vec::Vec<bool>
+pub sweep::SweepAxes::compressions: alloc::vec::Vec<Compression>
+pub sweep::SweepAxes::predictors: alloc::vec::Vec<Predictor>
+pub fn sweep::SweepAxes::modes_full() -> Self
+pub fn sweep::SweepAxes::rd_core() -> Self
+pub fn sweep::SweepAxes::scalar_dense() -> Self
+pub struct sweep::SweepCell
+pub sweep::SweepCell::deviations: u8
+pub sweep::SweepCell::fingerprint: u64
+pub sweep::SweepCell::id: alloc::string::String
+pub sweep::SweepCell::variant: sweep::SweepVariant
+pub struct sweep::SweepPlan
+pub sweep::SweepPlan::cells: alloc::vec::Vec<sweep::SweepCell>
+pub sweep::SweepPlan::compute_tier_skipped: alloc::vec::Vec<alloc::string::String>
+pub struct sweep::SweepVariant
+pub sweep::SweepVariant::big_tiff: bool
+pub sweep::SweepVariant::compression: Compression
+pub sweep::SweepVariant::predictor: Predictor
+pub fn sweep::SweepVariant::build(&self) -> TiffEncodeConfig
+pub fn sweep::SweepVariant::predictor_applies(Compression) -> bool
+pub fn sweep::compiled_compressions() -> alloc::vec::Vec<Compression>
+pub fn sweep::compute_tier(&sweep::SweepVariant) -> u8
+pub fn sweep::fingerprint(&sweep::SweepVariant) -> u64
+pub fn sweep::plan(&sweep::SweepAxes) -> sweep::SweepPlan
+pub fn sweep::plan_constrained(&sweep::SweepAxes, core::option::Option<u8>, core::option::Option<u8>) -> sweep::SweepPlan
+pub fn sweep::variant_from_cell_id(&str) -> core::result::Result<sweep::SweepVariant, alloc::string::String>
+#[non_exhaustive] pub enum Compression
+pub Compression::Deflate
+pub Compression::Lzw
+pub Compression::PackBits
+pub Compression::Uncompressed
+#[non_exhaustive] pub enum Predictor
+pub Predictor::Horizontal
+pub Predictor::None
+#[non_exhaustive] pub enum TiffColorType
+pub TiffColorType::CMYK(u8)
+pub TiffColorType::CMYKA(u8)
+pub TiffColorType::Gray(u8)
+pub TiffColorType::GrayA(u8)
+pub TiffColorType::Lab(u8)
+pub TiffColorType::Multiband
+pub TiffColorType::Multiband::bit_depth: u8
+pub TiffColorType::Multiband::num_samples: u16
+pub TiffColorType::Palette(u8)
+pub TiffColorType::RGB(u8)
+pub TiffColorType::RGBA(u8)
+pub TiffColorType::YCbCr(u8)
+pub fn TiffColorType::bit_depth(&self) -> u8
+pub fn TiffColorType::num_samples(&self) -> u16
+#[non_exhaustive] pub enum TiffError
+pub TiffError::Buffer(zenpixels::pixel_ops::BufferError)
+pub TiffError::Decode(alloc::string::String)
+pub TiffError::Encode(alloc::string::String)
+pub TiffError::IntSizeOverflow
+pub TiffError::InvalidInput(alloc::string::String)
+pub TiffError::Io(core::io::error::Error)
+pub TiffError::LimitExceeded(alloc::string::String)
+pub TiffError::Stopped(enough::reason::StopReason)
+pub TiffError::Truncated(alloc::string::String)
+pub TiffError::UnsupportedFeature(alloc::string::String)
+#[non_exhaustive] pub struct TiffDecodeConfig
+pub TiffDecodeConfig::max_height: core::option::Option<u32>
+pub TiffDecodeConfig::max_memory_bytes: core::option::Option<u64>
+pub TiffDecodeConfig::max_pixels: core::option::Option<u64>
+pub TiffDecodeConfig::max_width: core::option::Option<u32>
+pub const TiffDecodeConfig::DEFAULT_MAX_MEMORY: u64
+pub const TiffDecodeConfig::DEFAULT_MAX_PIXELS: u64
+pub const fn TiffDecodeConfig::none() -> Self
+pub const fn TiffDecodeConfig::with_max_height(self, u32) -> Self
+pub const fn TiffDecodeConfig::with_max_memory(self, u64) -> Self
+pub const fn TiffDecodeConfig::with_max_pixels(self, u64) -> Self
+pub const fn TiffDecodeConfig::with_max_width(self, u32) -> Self
+#[non_exhaustive] pub struct TiffDecodeOutput
+pub TiffDecodeOutput::info: TiffInfo
+pub TiffDecodeOutput::pixels: zenpixels::pixel::buf::PixelBuf
+#[non_exhaustive] pub struct TiffEncodeConfig
+pub TiffEncodeConfig::big_tiff: bool
+pub TiffEncodeConfig::compression: Compression
+pub TiffEncodeConfig::predictor: Predictor
+pub fn TiffEncodeConfig::new() -> Self
+pub fn TiffEncodeConfig::with_big_tiff(self, bool) -> Self
+pub fn TiffEncodeConfig::with_compression(self, Compression) -> Self
+pub fn TiffEncodeConfig::with_predictor(self, Predictor) -> Self
+#[non_exhaustive] pub struct TiffInfo
+pub TiffInfo::bit_depth: u8
+pub TiffInfo::channels: u16
+pub TiffInfo::color_type: TiffColorType
+pub TiffInfo::compression: core::option::Option<u16>
+pub TiffInfo::dpi: core::option::Option<(f64, f64)>
+pub TiffInfo::exif: core::option::Option<alloc::vec::Vec<u8>>
+pub TiffInfo::height: u32
+pub TiffInfo::icc_profile: core::option::Option<alloc::vec::Vec<u8>>
+pub TiffInfo::iptc: core::option::Option<alloc::vec::Vec<u8>>
+pub TiffInfo::is_float: bool
+pub TiffInfo::is_signed: bool
+pub TiffInfo::orientation: core::option::Option<u16>
+pub TiffInfo::page_count: core::option::Option<u32>
+pub TiffInfo::page_name: core::option::Option<alloc::string::String>
+pub TiffInfo::photometric: core::option::Option<u16>
+pub TiffInfo::resolution_unit: core::option::Option<u16>
+pub TiffInfo::samples_per_pixel: core::option::Option<u16>
+pub TiffInfo::width: u32
+pub TiffInfo::x_resolution: core::option::Option<(u32, u32)>
+pub TiffInfo::xmp: core::option::Option<alloc::vec::Vec<u8>>
+pub TiffInfo::y_resolution: core::option::Option<(u32, u32)>
+pub fn decode(&[u8], &TiffDecodeConfig, &dyn enough::Stop) -> core::result::Result<TiffDecodeOutput, whereat::at::At<TiffError>>
+pub fn encode(&zenpixels::pixel::view::PixelView<'_>, &TiffEncodeConfig, &dyn enough::Stop) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<TiffError>>
+pub fn encode_into(&zenpixels::pixel::view::PixelView<'_>, &TiffEncodeConfig, &dyn enough::Stop, &mut alloc::vec::Vec<u8>) -> core::result::Result<(), whereat::at::At<TiffError>>
+pub fn probe(&[u8]) -> core::result::Result<TiffInfo, whereat::at::At<TiffError>>
+pub type Result<T> = core::result::Result<T, whereat::at::At<TiffError>>
+
+## trait impls (12 types)
+
+Compression: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq
+Predictor: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq
+TiffColorType: Clone, Copy, Debug, Eq, Forget, Hash, Move, PartialEq
+TiffDecodeConfig: Clone, Debug, Default, Forget, Move
+TiffDecodeOutput: Debug, Forget, Move
+TiffEncodeConfig: Clone, Debug, Default, Forget, Move
+TiffError: Debug, Display, Error, Forget, From<enough::reason::StopReason>, From<zenpixels::pixel_ops::BufferError>, Move
+TiffInfo: Clone, Debug, Forget, Move
+sweep::SweepAxes: Clone, Debug, Forget, Move
+sweep::SweepCell: Clone, Debug, Forget, Move
+sweep::SweepPlan: Clone, Debug, Forget, Move
+sweep::SweepVariant: Clone, Debug, Forget, Move
+
+## auto traits
+
+6 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+TiffDecodeOutput: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+TiffError: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+TiffInfo: !Freeze !Send !Sync !Unpin !UnwindSafe
+sweep::SweepAxes: !Freeze !Send !Sync !Unpin !UnwindSafe
+sweep::SweepCell: !Freeze !Send !Sync !Unpin !UnwindSafe
+sweep::SweepPlan: !Freeze !Send !Sync !Unpin !UnwindSafe

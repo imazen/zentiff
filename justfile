@@ -6,6 +6,7 @@ default:
 # never built or run by plain `cargo test` or any CI job.
 fmt:
     cargo fmt --all
+    rustfmt --edition 2024 zentiff/src/{modules,backends}.rs
     cargo test --manifest-path apidoc/Cargo.toml
 
 # Regenerate the public-API surface snapshot only
@@ -28,3 +29,12 @@ clippy:
 # image-tiff, and compare the samples: `just parity ~/tmp/parity/run tests/images ...`.
 parity out +inputs:
     parity/run.sh {{out}} {{inputs}}
+
+# Fetch the upstream default branch and compute the merge without changing HEAD.
+sync-upstream:
+    git fetch https://github.com/image-rs/image-tiff.git refs/heads/main
+    git merge-tree --write-tree HEAD FETCH_HEAD
+
+# Build every standalone fuzz harness.
+fuzz-build:
+    cargo +nightly fuzz build --fuzz-dir zentiff/fuzz --all-features

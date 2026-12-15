@@ -3,13 +3,10 @@
 # zentiff
 
 TIFF decoding and encoding with [zenpixels](https://crates.io/crates/zenpixels)
-integration. zentiff wraps the well-maintained [`tiff`](https://crates.io/crates/tiff)
-crate (a.k.a. `image-tiff`) with a pixel-buffer-oriented API, resource limits,
-metadata handling, and cooperative cancellation, so TIFF plugs into the zen\*
-codec ecosystem like every other format.
-
-`#![forbid(unsafe_code)]`, `no_std + alloc` core (`std` on by default), part of
-the [zenextras](https://github.com/imazen/zenextras) workspace.
+integration, resource limits, metadata handling, and cooperative cancellation.
+The crate includes the image-tiff and CCITT backends as internal modules.
+The default features enable Deflate, LZW, JPEG and CCITT. Builds with
+`--no-default-features` still use Rust's standard library for TIFF I/O.
 
 ## Quick start
 
@@ -99,14 +96,14 @@ SubIFD offsets and 64 nested SubIFD links.
 
 ## Decode support
 
-All color types and sample depths handled by the `tiff` crate:
+Source and output pixel formats supported by zentiff:
 
 | Source format | Output |
 |---------------|--------|
 | Gray u8/u16 | Gray8 / Gray16 |
 | Gray float | GrayF32 |
 | GrayAlpha u8/u16/float | GrayAlpha8/16/F32 |
-| RGB / YCbCr / Lab u8/u16/float | RGB8/16/F32 |
+| RGB / YCbCr u8/u16/float | RGB8/16/F32 |
 | RGBA u8/u16/float | RGBA8/16/F32 |
 | Palette | RGB8 (requires `_palette` feature, see below) |
 | CMYK / CMYKA u8/u16/float | RGBA8/16/F32 (converted) |
@@ -147,7 +144,7 @@ method × horizontal predictor × BigTIFF — as a small set of named variants
 `SweepAxes::scalar_dense()` densely covers every *compiled* compression method
 (methods whose build feature is absent are excluded structurally, never silently
 capped), and `plan_constrained` adds an optional compute-tier ceiling. See
-[`docs/VARIANT_GENERATION.md`](https://github.com/imazen/zenextras/blob/main/zentiff/docs/VARIANT_GENERATION.md).
+[`docs/VARIANT_GENERATION.md`](https://github.com/imazen/zentiff/blob/main/zentiff/docs/VARIANT_GENERATION.md).
 
 ## Metadata
 
@@ -234,7 +231,13 @@ No copyleft in the dependency tree.
 
 ## License
 
-Dual-licensed: [AGPL-3.0](https://github.com/imazen/zenextras/blob/main/zentiff/LICENSE)
+The zentiff wrapper is AGPL-3.0-only OR LicenseRef-Imazen-Commercial.
+The image-tiff sources under `src/` and the fax sources under `fax/` retain
+their MIT licenses and copyright notices. See the upstream revisions and
+license files in [UPSTREAM.md](https://github.com/imazen/zentiff/blob/main/UPSTREAM.md).
+
+
+Dual-licensed: [AGPL-3.0](https://github.com/imazen/zentiff/blob/main/zentiff/LICENSE)
 or [commercial](https://www.imazen.io/pricing).
 
 I've maintained and developed open-source image server software — and the 40+
