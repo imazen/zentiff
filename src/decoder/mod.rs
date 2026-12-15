@@ -930,7 +930,16 @@ impl<R: Read + Seek> Decoder<R> {
     pub fn new(mut r: R) -> TiffResult<Decoder<R>> {
         let header = TiffHeader::parse(&mut r)?;
         let mut decoder = header.open(r);
-        decoder.next_image()?;
+        // Fork: tiff 0.11.3 did not enforce `ifd_value_size`, and `new` parses the first
+        // directory before `with_limits` can raise it, so a first image with more than 1 MiB of
+        // strip or tile offsets would no longer open. Read the first directory with the value
+        // limit raised to the decoding buffer limit, then restore the configured limits.
+        let limits = decoder.value_reader.limits.clone();
+        decoder.value_reader.limits.ifd_value_size =
+            limits.ifd_value_size.max(limits.decoding_buffer_size);
+        let first = decoder.next_image();
+        decoder.value_reader.limits = limits;
+        first?;
         Ok(decoder)
     }
 
@@ -1298,7 +1307,7 @@ impl<R: Read + Seek> Decoder<R> {
     /// Utility to create a reader like [`Self::read_entry`], from the current IFD.
     ///
     /// Returns an `Ok(None)` if the tag is not found in the current directory. See
-    /// [`Self::read_entry´] of which this is a simple wrapper.
+    /// [`Self::read_entry`] of which this is a simple wrapper.
     pub fn read_tag(&mut self, tag: Tag) -> TiffResult<Option<EntryBytesReader<'_, R>>> {
         match self.current_ifd().find_entry(tag) {
             None => Ok(None),
@@ -2157,7 +2166,14 @@ impl<R: Seek + Read> ValueReader<R> {
         let mut entries: BTreeMap<_, _> = BTreeMap::new();
 
         let num_tags = if bigtiff {
-            reader.read_u64()?
+            // libtiff rejects BigTIFF directories with more entries than a classic TIFF can
+            // hold: such a count is almost certainly not a directory, and reading it would
+            // walk up to 2^64 entries of the file.
+            let count = reader.read_u64()?;
+            if count > u64::from(u16::MAX) {
+                return Err(TiffFormatError::ImageFileDirectoryNotFound.into());
+            }
+            count
         } else {
             reader.read_u16()?.into()
         };

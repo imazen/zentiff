@@ -309,6 +309,24 @@ fn ccitt_group4_without_eofb() {
     }
 }
 
+/// Group 3 data without EOL codes (libtiff's testfax3_bug54_1dnoEOL.tif is such a file):
+/// rows are decoded back to back, as libtiff does when it finds no EOL in a strip.
+#[cfg(feature = "fax")]
+#[test]
+fn ccitt_group3_without_eol() {
+    for (i, &width) in [13usize, 300, 1728].iter().enumerate() {
+        let rows = ccitt_rows(width, 11, 40 + i as u32);
+        for rows_per_strip in [11, 4] {
+            check_ccitt(3, Some(0), 1, &rows, rows_per_strip, |r| {
+                synth::ccitt::group3_without_eol(r, 0, 1)
+            });
+            check_ccitt(3, Some(1), 1, &rows, rows_per_strip, |r| {
+                synth::ccitt::group3_without_eol(r, 1, 2)
+            });
+        }
+    }
+}
+
 /// Uncompressed mode (T4Options bit 1) is not implemented and must not decode as data.
 #[cfg(feature = "fax")]
 #[test]
@@ -324,4 +342,193 @@ fn ccitt_group3_uncompressed_mode_is_unsupported() {
     let layout = decoder.image_buffer_layout().unwrap();
     let mut buffer = vec![0u8; layout.complete_len];
     assert!(decoder.read_image_bytes(&mut buffer).is_err());
+}
+
+/// A BigTIFF directory claiming more than 65,535 entries is rejected, as libtiff does, instead
+/// of being read entry by entry.
+#[test]
+fn bigtiff_directory_entry_count_is_bounded() {
+    let mut file = b"II\x2b\x00\x08\x00\x00\x00".to_vec();
+    file.extend_from_slice(&16u64.to_le_bytes());
+    file.extend_from_slice(&70_000u64.to_le_bytes());
+    file.resize(file.len() + 70_000 * 20 + 8, 0);
+    let err = Decoder::open(Cursor::new(file)).and_then(|mut d| d.next_image().map(|_| d));
+    assert!(
+        matches!(
+            err,
+            Err(tiff::TiffError::FormatError(
+                tiff::TiffFormatError::ImageFileDirectoryNotFound
+            ))
+        ),
+        "{:?}",
+        err.err()
+    );
+}
+
+/// `Decoder::new` reads the first directory before `with_limits` can apply, so it keeps tiff
+/// 0.11.3's behaviour: a first image with more than `ifd_value_size` (1 MiB) of strip offsets
+/// opens. Here 262,145 one-row strips need 1 MiB + 4 bytes of offsets. `Decoder::open`
+/// followed by `next_image` applies the default limit, and `with_limits` can raise it.
+#[test]
+fn first_directory_with_over_one_mib_of_offsets() {
+    let rows = 262_145u32;
+    let strips: Vec<Vec<u8>> = (0..rows).map(|i| vec![i as u8]).collect();
+    let file = synth::image(1, rows, 8, 1, 1)
+        .short(262, &[1])
+        .long(278, &[1])
+        .strips(strips)
+        .build();
+
+    #[allow(deprecated)]
+    let mut decoder = Decoder::new(Cursor::new(file.clone())).unwrap();
+    let mut buffer = vec![0u8; rows as usize];
+    decoder.read_image_bytes(&mut buffer).unwrap();
+    assert!(buffer.iter().enumerate().all(|(i, &b)| b == i as u8));
+
+    let mut decoder = Decoder::open(Cursor::new(file.clone())).unwrap();
+    assert!(matches!(
+        decoder.next_image(),
+        Err(tiff::TiffError::LimitsExceeded)
+    ));
+
+    let mut limits = tiff::decoder::Limits::default();
+    limits.ifd_value_size = 2 << 20;
+    let mut decoder = Decoder::open(Cursor::new(file))
+        .unwrap()
+        .with_limits(limits);
+    decoder.next_image().unwrap();
+}
+
+/// LZW strips without the EndOfInformation code decode when their data is complete (upstream
+/// PR 391); a truncated strip is an error, not zero-filled.
+#[cfg(feature = "lzw")]
+#[test]
+fn lzw_without_end_of_information() {
+    let pixels: Vec<u8> = (0..40u32 * 30).map(|i| (i * 7) as u8).collect();
+    let half = pixels.len() / 2;
+    for eoi in [true, false] {
+        let file = synth::image(40, 30, 8, 1, 5)
+            .short(262, &[1])
+            .long(278, &[15])
+            .strips(vec![
+                synth::lzw_literal(&pixels[..half], eoi),
+                synth::lzw_literal(&pixels[half..], eoi),
+            ])
+            .build();
+        assert_eq!(decode_all_planes(file), pixels, "eoi {eoi}");
+    }
+
+    let mut truncated = synth::lzw_literal(&pixels, false);
+    truncated.truncate(truncated.len() / 2);
+    let file = synth::image(40, 30, 8, 1, 5)
+        .short(262, &[1])
+        .strips(vec![truncated])
+        .build();
+    let mut decoder = Decoder::open(Cursor::new(file)).unwrap();
+    decoder.next_image().unwrap();
+    let mut buffer = vec![0u8; pixels.len()];
+    assert!(decoder.read_image_bytes(&mut buffer).is_err());
+}
+
+/// YCbCr with 2x2 chroma subsampling, uncompressed, in tiles whose right column is a border
+/// tile: each tile stores whole blocks over its full stored width.
+#[test]
+fn ycbcr_subsampled_border_tiles() {
+    let (width, height, tile) = (6usize, 4usize, 4usize);
+    // Pixel (x, y): Y = 10 * y + x, Cb/Cr per 2x2 block.
+    let y_at = |x: usize, y: usize| (10 * y + x) as u8;
+    let cb_at = |bx: usize, by: usize| (100 + 10 * by + bx) as u8;
+    let cr_at = |bx: usize, by: usize| (200 + 10 * by + bx) as u8;
+    let mut tiles = Vec::new();
+    for ty in (0..height).step_by(tile) {
+        for tx in (0..width).step_by(tile) {
+            let mut data = Vec::new();
+            for by in (ty..ty + tile).step_by(2) {
+                for bx in (tx..tx + tile).step_by(2) {
+                    for (dy, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                        data.push(y_at(bx + dx, by + dy));
+                    }
+                    data.push(cb_at(bx / 2, by / 2));
+                    data.push(cr_at(bx / 2, by / 2));
+                }
+            }
+            tiles.push(data);
+        }
+    }
+    let file = synth::image(width as u32, height as u32, 8, 3, 1)
+        .short(262, &[6])
+        .short(530, &[2, 2])
+        .short(322, &[tile as u16])
+        .short(323, &[tile as u16])
+        .tiles(tiles)
+        .build();
+    let expected: Vec<u8> = (0..height)
+        .flat_map(|y| {
+            (0..width).flat_map(move |x| [y_at(x, y), cb_at(x / 2, y / 2), cr_at(x / 2, y / 2)])
+        })
+        .collect();
+    assert_eq!(decode_all_planes(file), expected);
+}
+
+/// Chunks with no stored bytes (GDAL's sparse tiles and strips) decode as stored samples of 0,
+/// as in GDAL and tifffile, instead of reading whatever follows their offset.
+#[test]
+fn sparse_chunks_decode_as_zero() {
+    // Two 16x16 tiles; the first is absent, so its offset points at the second tile's bytes.
+    let file = synth::image(32, 16, 8, 1, 1)
+        .short(262, &[1])
+        .short(322, &[16])
+        .short(323, &[16])
+        .tiles(vec![vec![], vec![7u8; 256]])
+        .build();
+    let decoded = decode_all_planes(file);
+    for (i, row) in decoded.chunks(32).enumerate() {
+        assert_eq!(&row[..16], &[0u8; 16], "row {i}");
+        assert_eq!(&row[16..], &[7u8; 16], "row {i}");
+    }
+
+    // Three strips of two rows, the middle one absent.
+    let file = synth::image(4, 6, 8, 1, 1)
+        .short(262, &[1])
+        .long(278, &[2])
+        .strips(vec![vec![1; 8], vec![], vec![3; 8]])
+        .build();
+    assert_eq!(
+        decode_all_planes(file),
+        [vec![1u8; 8], vec![0; 8], vec![3; 8]].concat()
+    );
+}
+
+/// RGB with two unspecified extra samples and the horizontal predictor: the predictor runs over
+/// all five samples, so it must be undone before the extra samples are dropped.
+#[cfg(feature = "deflate")]
+#[test]
+fn predictor_with_dropped_extra_samples() {
+    let (width, height, samples) = (9usize, 4usize, 5usize);
+    let pixels: Vec<u8> = (0..width * height * samples)
+        .map(|i| (i * 37 % 251) as u8)
+        .collect();
+    let predicted: Vec<u8> = pixels
+        .chunks(width * samples)
+        .flat_map(|row| {
+            (0..row.len()).map(move |i| {
+                if i < samples {
+                    row[i]
+                } else {
+                    row[i].wrapping_sub(row[i - samples])
+                }
+            })
+        })
+        .collect();
+    let file = synth::image(width as u32, height as u32, 8, samples as u16, 8)
+        .short(262, &[2])
+        .short(317, &[2])
+        .short(338, &[0, 0])
+        .strips(vec![synth::deflate(&predicted)])
+        .build();
+    let expected: Vec<u8> = pixels
+        .chunks(samples)
+        .flat_map(|p| p[..3].to_vec())
+        .collect();
+    assert_eq!(decode_all_planes(file), expected);
 }

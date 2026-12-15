@@ -1053,15 +1053,19 @@ impl Image {
 
         // Only this color type interprets the tag, which is defined with a default of (2, 2)
         if matches!(color, ColorType::YCbCr(_)) && self.chroma_subsampling != (1, 1) {
-            // The JPEG library does upsampling for us and defines its buffers correctly
-            // (presumably). All other compression schemes are not supported..
-            //
-            // NOTE: as explained in <fa225e820b96bef35f01bf4685654beeb4a8df0c> we may be better
-            // off supporting this tag by consistently upsampling, not by adjusting the buffer
-            // size. At least as a default this makes more sense and is much more permissive in
-            // case the compression stream disagrees with the tags (we would not have enough / or
-            // the wrong buffer layout if we only asked for subsampled planes in a planar layout).
-            if !matches!(self.compression_method, CompressionMethod::ModernJPEG) {
+            // The JPEG library does upsampling for us. For other compression methods,
+            // the expand_chunk pipeline wraps the decompressor in a YCbCrUpsamplingReader
+            // that converts the subsampled block layout to full-resolution pixel rows.
+            if matches!(self.planar_config, PlanarConfiguration::Planar) {
+                return Err(TiffError::UnsupportedError(
+                    TiffUnsupportedError::ChromaSubsampling,
+                ));
+            }
+            // Predictor reversal currently runs after upsampling, so the stored
+            // MCU-block layout the predictor was encoded against is already
+            // expanded by the time prediction runs. Reject non-None predictors
+            // until prediction can be applied before the upsampling reader.
+            if self.predictor != Predictor::None {
                 return Err(TiffError::UnsupportedError(
                     TiffUnsupportedError::ChromaSubsampling,
                 ));
@@ -1301,17 +1305,51 @@ impl Image {
         let is_all_bits = samples == data_samples;
         let is_output_chunk_rows = layout.row_stride == chunk_row_bytes;
 
-        let mut reader = Self::create_reader(
-            reader.inner(),
-            compression_method,
-            *compressed_bytes,
-            self.jpeg_tables.as_deref().map(|a| &**a),
-            chunk_dims,
-            self.samples,
-            self.fill_order,
-            self.t4_options,
-            limits,
-        )?;
+        // A chunk with no stored bytes is absent (GDAL writes such sparse tiles and strips with
+        // offset and byte count 0). Like GDAL and tifffile, decode it as stored samples of 0;
+        // reading it as data would decode whatever bytes sit at its offset.
+        let mut reader: Box<dyn Read> = if *compressed_bytes == 0 {
+            let stored_rows = match self.chunk_type {
+                ChunkType::Strip => data_dims.1,
+                ChunkType::Tile => chunk_dims.1,
+            };
+            let len = chunk_row_bytes
+                .checked_mul(stored_rows as usize)
+                .ok_or(TiffError::LimitsExceeded)?;
+            Box::new(io::repeat(0).take(len as u64))
+        } else {
+            Self::create_reader(
+                reader.inner(),
+                compression_method,
+                *compressed_bytes,
+                self.jpeg_tables.as_deref().map(|a| &**a),
+                chunk_dims,
+                self.samples,
+                self.fill_order,
+                self.t4_options,
+                limits,
+            )?
+        };
+
+        // For non-JPEG YCbCr with chroma subsampling, wrap the decompressor in an
+        // upsampling reader that converts the subsampled block layout to full-resolution
+        // pixel rows. JPEG handles upsampling internally.
+        if matches!(color_type, ColorType::YCbCr(_))
+            && self.chroma_subsampling != (1, 1)
+            && !matches!(compression_method, CompressionMethod::ModernJPEG)
+        {
+            // Blocks cover the chunk as stored: border tiles keep their full width and length,
+            // and a strip holds only its own rows.
+            let stored_rows = match self.chunk_type {
+                ChunkType::Strip => data_dims.1,
+                ChunkType::Tile => chunk_dims.1,
+            };
+            reader = Box::new(super::stream::YCbCrUpsamplingReader::new(
+                reader,
+                (chunk_dims.0, stored_rows),
+                self.chroma_subsampling,
+            ));
+        }
 
         // Extended bit depths (9-15, 17-31): packed N-bit samples must be unpacked to
         // standard-width output samples before endianness fix and predictor.
@@ -1504,16 +1542,18 @@ impl Image {
                 let row = &mut row[..data_row_bytes];
                 reader.read_exact(&mut encoded)?;
 
-                Self::compact_photometric_bytes(&mut encoded, row, &photo_range);
-
+                // The predictor differences every stored sample, extra samples included, so it
+                // is undone on the whole row before the extra samples are dropped.
                 super::fix_endianness_and_predict(
-                    row,
+                    &mut encoded,
                     color_type.bit_depth(),
                     samples,
                     decompressed_byte_order,
                     predictor,
                     scratch,
                 );
+
+                Self::compact_photometric_bytes(&mut encoded, row, &photo_range);
 
                 // No-op in this branch: promoted layouts only occur in the
                 // unpacking branch. Called so the integer branches cannot
