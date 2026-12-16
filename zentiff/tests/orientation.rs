@@ -95,6 +95,29 @@ fn decode_with_hint(data: &[u8], hint: OrientationHint) -> zencodec::decode::Dec
         .expect("decode")
 }
 
+#[test]
+fn orientation_keeps_the_exact_sample_grid() {
+    let mut file = Vec::new();
+    let mut tiff = TiffEncoder::new(Cursor::new(&mut file)).unwrap();
+    let mut image = tiff.new_image::<colortype::Gray16>(3, 2).unwrap();
+    image.encoder().write_tag(Tag::Orientation, 6u16).unwrap();
+    image.write_data(&[0, 64, 65535, 65535, 64, 0]).unwrap();
+
+    let stored = decode_with_hint(&file, OrientationHint::Preserve);
+    let upright = decode_with_hint(&file, OrientationHint::Correct);
+    let depth = stored.pixels().attached_claims().depth.unwrap();
+    assert_eq!(depth.color_bits(), 10);
+    assert_eq!(upright.pixels().attached_claims().depth, Some(depth));
+    assert!(depth.holds_for(&upright.pixels()).unwrap());
+    assert_eq!(
+        upright.pixels().as_contiguous_bytes().unwrap(),
+        [65535u16, 0, 64, 64, 0, 65535]
+            .into_iter()
+            .flat_map(u16::to_ne_bytes)
+            .collect::<Vec<_>>()
+    );
+}
+
 // ── Preserve (default) ──────────────────────────────────────────────────────
 
 #[test]

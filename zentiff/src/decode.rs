@@ -1127,8 +1127,6 @@ pub(crate) fn decode_selected(
         }
     };
 
-    cancel.check().map_err(|e| at!(TiffError::from(e)))?;
-
     let width = info.width;
     let height = info.height;
     let color_type = info.color_type;
@@ -1158,7 +1156,7 @@ pub(crate) fn decode_selected(
 
     let pixels = convert_to_pixel_buffer(&info, result, color_map.as_deref(), config.alloc_pref)?;
 
-    let pixels = if let Some(icc) = &info.icc_profile {
+    let mut pixels = if let Some(icc) = &info.icc_profile {
         let source = match &pixels.format().color() {
             ColorSpace::Icc { profile, .. } => profile.clone(),
             _ => Arc::from(icc.as_slice()),
@@ -1168,6 +1166,14 @@ pub(crate) fn decode_selected(
         pixels
     };
 
+    if matches!(
+        pixels.format().layout().sample(),
+        SampleType::U8 | SampleType::U16
+    ) && let Ok(depth) = zenpixels::sample::ExactDepth::measure(&pixels.as_view())
+    {
+        pixels.assume_claims(pixels.attached_claims().with_depth(depth));
+    }
+    cancel.check().map_err(|e| at!(TiffError::from(e)))?;
     Ok(TiffDecodeOutput { pixels, info })
 }
 

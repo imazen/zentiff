@@ -563,12 +563,18 @@ pub(crate) fn lower_metadata(
         zenpixels::ColorSpace::Icc { profile, .. } => Some(profile),
         _ => meta.icc_profile.as_ref(),
     };
-    let icc = if let Some(profile) = source_icc
-        && crate::decode::icc_color_space(profile).is_none()
-    {
-        // Keep legacy opaque ICC tag bytes without assigning them active color meaning.
-        allow_profile.then(|| profile.to_vec())
-    } else if source_icc.is_none()
+    let (source_icc, opaque_icc) = match source_icc {
+        Some(profile) if crate::decode::icc_color_space(profile).is_none() => (None, Some(profile)),
+        profile => (profile, None),
+    };
+    // Opaque ICC bytes are compatible with the legacy metadata path when
+    // the active samples do not require a different color profile.
+    let fallback = || {
+        opaque_icc
+            .filter(|_| allow_profile)
+            .map(|profile| profile.to_vec())
+    };
+    let icc = if source_icc.is_none()
         && meta.cicp.is_none()
         && matches!(
             spec.color(),
@@ -579,9 +585,8 @@ pub(crate) fn lower_metadata(
                 transfer: zenpixels::Transfer::Unknown,
                 ..
             }
-        )
-    {
-        None
+        ) {
+        fallback()
     } else {
         if let Some(profile) = source_icc {
             src = src
@@ -599,7 +604,8 @@ pub(crate) fn lower_metadata(
             IccDisposition::Drop => gray_cicp
                 .map(|cicp| synth_icc_from_cicp(cicp, true))
                 .transpose()?
-                .flatten(),
+                .flatten()
+                .or_else(fallback),
             _ => None,
         }
     };
@@ -1195,7 +1201,7 @@ fn apply_orientation_to_output(
     let baked = if resolved.is_identity() {
         buf
     } else {
-        zenpixels_convert::orient::apply_orientation(&buf.as_view(), resolved)
+        let mut oriented = zenpixels_convert::orient::apply_orientation(&buf.as_view(), resolved)
             .map_err(|err| {
                 err.map_error(|error| match error {
                     zenpixels_convert::ConvertError::AllocationFailed => {
@@ -1206,7 +1212,9 @@ fn apply_orientation_to_output(
                     }
                 })
             })?
-            .with_origin(buf.origin().clone())
+            .with_origin(buf.origin().clone());
+        oriented.assume_claims(buf.attached_claims());
+        oriented
     };
 
     details.info.width = baked.width();
