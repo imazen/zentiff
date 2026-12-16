@@ -95,6 +95,7 @@ pub(crate) struct Image {
     /// `T4Options` (292) for Group 3 compression, 0 when absent.
     pub t4_options: u32,
     /// `LercParameters` (50674) for LERC compression: version, additional compression.
+    #[cfg(feature = "lerc")]
     pub lerc_params: Vec<u32>,
     /// The old-style JPEG tags (Compression 6).
     #[cfg(feature = "jpeg-legacy")]
@@ -377,6 +378,7 @@ impl Image {
             .transpose()?
             .unwrap_or(1);
 
+        #[cfg(feature = "lerc")]
         let lerc_params = if compression_method.to_u16() == 34887 {
             tag_reader
                 .find_tag(Tag::Unknown(50674))?
@@ -596,6 +598,7 @@ impl Image {
             chroma_subsampling,
             fill_order,
             t4_options,
+            #[cfg(feature = "lerc")]
             lerc_params,
             #[cfg(feature = "jpeg-legacy")]
             ojpeg,
@@ -806,7 +809,12 @@ impl Image {
         #[cfg_attr(not(feature = "fax"), allow(unused_variables))] t4_options: u32,
         bits_per_sample: u8,
         #[cfg_attr(
-            not(any(feature = "webp", feature = "fax", feature = "jpeg-legacy")),
+            not(any(
+                feature = "webp",
+                feature = "fax",
+                feature = "jpeg-legacy",
+                feature = "lzma"
+            )),
             allow(unused_variables)
         )]
         limits: &super::Limits,
@@ -953,6 +961,7 @@ impl Image {
             // LZMA: libtiff writes one xz stream per strip/tile (lzma_stream_encoder with Delta
             // and LZMA2 filters, no integrity check). The dictionary is bounded by the
             // intermediate buffer limit.
+            #[cfg(feature = "lzma")]
             method if method.to_u16() == 34925 => {
                 let mem_limit_kb =
                     u32::try_from(limits.intermediate_buffer_size / 1024).unwrap_or(u32::MAX);
@@ -1476,27 +1485,34 @@ impl Image {
                 .ok_or(TiffError::LimitsExceeded)?;
             Box::new(io::repeat(0).take(len as u64))
         } else if compression_method.to_u16() == 34887 {
-            // `compressed_bytes` was bounded by `intermediate_buffer_size` above.
-            let mut compressed = Vec::with_capacity(usize::try_from(*compressed_bytes)?);
-            reader
-                .inner()
-                .take(*compressed_bytes)
-                .read_to_end(&mut compressed)?;
-            let alpha_last = self.planar_config == PlanarConfiguration::Chunky
-                && self.extra_samples.last() == Some(&ExtraSamples::UnassociatedAlpha);
-            let chunk = super::lerc_decode::LercChunk {
-                params: &self.lerc_params,
-                sample_format: self.sample_format,
-                bits_per_sample: self.bits_per_sample,
-                samples: layout.tiff_samples,
-                alpha_last,
-                width: chunk_dims.0,
-                height: stored_rows,
-                limit: limits.intermediate_buffer_size,
-            };
-            // LERC decodes to samples in memory.
-            decompressed_byte_order = ByteOrder::native();
-            Box::new(Cursor::new(super::lerc_decode::decode(compressed, &chunk)?))
+            #[cfg(not(feature = "lerc"))]
+            return Err(TiffError::UnsupportedError(
+                TiffUnsupportedError::UnsupportedCompressionMethod(compression_method),
+            ));
+            #[cfg(feature = "lerc")]
+            {
+                // `compressed_bytes` was bounded by `intermediate_buffer_size` above.
+                let mut compressed = Vec::with_capacity(usize::try_from(*compressed_bytes)?);
+                reader
+                    .inner()
+                    .take(*compressed_bytes)
+                    .read_to_end(&mut compressed)?;
+                let alpha_last = self.planar_config == PlanarConfiguration::Chunky
+                    && self.extra_samples.last() == Some(&ExtraSamples::UnassociatedAlpha);
+                let chunk = super::lerc_decode::LercChunk {
+                    params: &self.lerc_params,
+                    sample_format: self.sample_format,
+                    bits_per_sample: self.bits_per_sample,
+                    samples: layout.tiff_samples,
+                    alpha_last,
+                    width: chunk_dims.0,
+                    height: stored_rows,
+                    limit: limits.intermediate_buffer_size,
+                };
+                // LERC decodes to samples in memory.
+                decompressed_byte_order = ByteOrder::native();
+                Box::new(Cursor::new(super::lerc_decode::decode(compressed, &chunk)?))
+            }
         } else if compression_method.to_u16() == 34661 {
             // `compressed_bytes` was bounded by `intermediate_buffer_size` above.
             let mut compressed = Vec::with_capacity(usize::try_from(*compressed_bytes)?);

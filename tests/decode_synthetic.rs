@@ -573,6 +573,7 @@ fn thunderscan() {
 }
 
 /// One xz stream with libtiff's filter chain: Delta at the sample size, then LZMA2, no check.
+#[cfg(feature = "lzma")]
 fn xz(data: &[u8], delta: u32) -> Vec<u8> {
     use std::io::Write;
     let mut options = lzma_rust2::XzOptions::with_preset(6);
@@ -585,6 +586,7 @@ fn xz(data: &[u8], delta: u32) -> Vec<u8> {
 
 /// LZMA (34925) strips and tiles, 8- and 16-bit, with and without the horizontal predictor.
 #[test]
+#[cfg(feature = "lzma")]
 fn lzma() {
     let (width, height) = (29usize, 11usize);
     let gray16: Vec<u16> = (0..width * height)
@@ -632,6 +634,7 @@ fn lzma() {
 
 /// One LERC blob holding `depth` interleaved samples per pixel in each of `bands` bands, with
 /// one validity mask per band (None: all valid).
+#[cfg(all(feature = "deflate", feature = "lerc"))]
 fn lerc_blob<T: lerc::Sample>(
     width: usize,
     height: usize,
@@ -663,7 +666,7 @@ fn lerc_blob<T: lerc::Sample>(
 /// NaN; float data stored one band per sample; 8-bit unassociated alpha carried as the mask.
 /// Checked against libtiff 4.7.2 on the parity matrix (`parity/`).
 #[test]
-#[cfg(feature = "deflate")]
+#[cfg(all(feature = "deflate", feature = "lerc"))]
 fn lerc() {
     let (width, height) = (29usize, 11usize);
 

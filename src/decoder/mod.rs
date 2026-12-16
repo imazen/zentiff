@@ -19,6 +19,7 @@ mod entry_reader;
 pub mod ifd;
 mod image;
 mod jbig;
+#[cfg(feature = "lerc")]
 mod lerc_decode;
 mod logluv;
 mod next;

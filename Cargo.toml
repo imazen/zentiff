@@ -39,8 +39,8 @@ weezl = { version = "0.2.1", optional = true }
 zstd = { version = "0.14.3", optional = true }
 zrip-decode = { version = "0.8.11", features = ["paranoid"], optional = true }
 zune-jpeg = { version = "0.5.15", optional = true }
-lzma-rust2 = { version = "0.24.0", default-features = false, features = ["std", "xz"] }
-lerc-rs = { version = "0.7.0", default-features = false, features = ["std"] }
+lzma-rust2 = { version = "0.24.0", default-features = false, features = ["std", "xz"], optional = true }
+lerc-rs = { version = "0.7.0", default-features = false, features = ["std"], optional = true }
 image-webp = {version = "0.2.4", optional = true }
 
 thiserror = { version = "2.0.21", default-features = false }
@@ -74,7 +74,7 @@ zencodec-io = "0.1.0"
 
 [features]
 default = ["std", "deflate", "lzw"]
-all-codecs = ["deflate", "fax", "jpeg", "jpeg-legacy", "lzw", "webp", "zstd", "zenjpeg"]
+all-codecs = ["deflate", "fax", "jpeg", "jpeg-legacy", "lzw", "webp", "zstd", "zenjpeg", "lzma", "lerc"]
 std = ["deflate", "fax", "jpeg", "lzw", "enough/std", "whereat/std"]
 deflate = ["dep:zenflate"]
 fax = []
@@ -82,6 +82,8 @@ jpeg = ["dep:zenjpeg", "zenjpeg/extended-jpeg"]
 zenjpeg = ["std"]
 jpeg-legacy = ["dep:zune-jpeg"]
 lzw = ["dep:weezl"]
+lzma = ["dep:lzma-rust2"]
+lerc = ["dep:lerc-rs"]
 webp = ["dep:image-webp"]
 zstd = ["dep:zstd"]
 zstd-safe-rust = ["dep:zrip-decode"]
