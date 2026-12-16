@@ -928,15 +928,6 @@ impl TiffPolicy<'_> {
                 "in a directory the decode path does not read",
             );
         }
-        // image-tiff skips an unknown-type entry by reading 8 more bytes
-        // (decoder/mod.rs `read_entry`); a BigTIFF entry has 16, so every
-        // later entry of that directory is read out of step.
-        if w.layout.is_big_tiff && ifd.first_unknown_type_entry.is_some_and(|u| u < index) {
-            return Fate::because(
-                Disposition::Malformed,
-                "follows an unknown-type BigTIFF entry, after which image-tiff reads this directory out of step",
-            );
-        }
         if type_size(e.field_type).is_none() {
             return Fate::because(
                 Disposition::Unknown,

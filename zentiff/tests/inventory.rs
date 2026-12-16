@@ -1403,31 +1403,32 @@ fn bigtiff_with_unknown_type(unknown: bool) -> Vec<u8> {
     b
 }
 
-/// image-tiff skips an unknown-type entry by reading 8 bytes, but a BigTIFF
-/// entry has 16 after its tag and type, so the rest of the directory is read
-/// out of step and the file no longer decodes. The inventory reports the
-/// entries after it as `Malformed`.
 #[test]
-fn bigtiff_unknown_type_entry_desyncs_the_directory() {
+fn bigtiff_unknown_type_entry_does_not_affect_the_following_entries() {
     let config = zentiff::TiffDecodeConfig::default();
-    let clean = bigtiff_with_unknown_type(false);
-    zentiff::decode(&clean, &config, &enough::Unstoppable).expect("clean BigTIFF decodes");
-    let bad = bigtiff_with_unknown_type(true);
-    assert!(zentiff::decode(&bad, &config, &enough::Unstoppable).is_err());
-    let inv = inventory(&bad);
+    let clean_file = bigtiff_with_unknown_type(false);
+    let file = bigtiff_with_unknown_type(true);
+    for input in [&clean_file, &file] {
+        let decoded = zentiff::decode(input, &config, &enough::Unstoppable).unwrap();
+        assert_eq!(
+            decoded.pixels.as_view().as_contiguous_bytes().unwrap(),
+            [0x80]
+        );
+    }
+    let inv = inventory(&file);
+    let clean_inv = inventory(&clean_file);
     inv.validate().unwrap();
-    let entries: Vec<_> = inv
-        .parts()
-        .iter()
-        .filter(|p| p.parent().is_some())
-        .collect();
-    assert_eq!(entries[0].disposition(), Disposition::Unknown, "{inv}");
-    assert!(
-        entries[1..]
+    clean_inv.validate().unwrap();
+    let entries = |inv: &Inventory| {
+        inv.parts()
             .iter()
-            .all(|p| p.disposition() == Disposition::Malformed),
-        "{inv}"
-    );
+            .filter(|p| p.parent().is_some())
+            .map(|p| p.disposition())
+            .collect::<Vec<_>>()
+    };
+    let dispositions = entries(&inv);
+    assert_eq!(dispositions[0], Disposition::Unknown, "{inv}");
+    assert_eq!(dispositions[1..], entries(&clean_inv), "{inv}");
 }
 
 // ── Review round 1: dispositions the first version got wrong ───────────
