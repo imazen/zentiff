@@ -20,7 +20,7 @@ include = [
     "!/fax/src/tiff.rs",
     "/zentiff/src/**",
     "/zentiff/README.crates.md",
-    "/zentiff/CHANGELOG.md",
+    "/CHANGELOG.md",
     "/zentiff/LICENSE",
     "/fax/LICENSE",
     "/LICENSE",
