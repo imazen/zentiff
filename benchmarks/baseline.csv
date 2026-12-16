@@ -1,0 +1,5 @@
+workload,input_sha256,platform,reference,revision,reference_median_ns,median_ns,paired_latency_change_percent,ci_low_percent,ci_high_percent,processes,rounds_per_process
+deflate_encode_512x512_rgb8_horizontal,a68916fa86cf8c10cb444890ad39134a66e0a504b583a26f06c736d13e468b59,Ryzen 7900X Linux x86_64,586f1ab,6c898eb,2750000,1330000,-51.1968,-53.7636,-48.4876,3,40
+deflate_decode_512x512_rgb8_horizontal,376415a782ea6a712be2a298f44eb21de650c2dceea82cddac2a9a22c35e9d8b,Ryzen 7900X Linux x86_64,586f1ab,6c898eb,279050,231120,-17.0972,-20.8237,-13.1954,3,40
+jpeg_decode_quad_jpeg_ycbcr,61f858392d372b9af0200901ab147d1103bc3e2c811df9ea7ea8dfe2d1d47b06,Ryzen 7900X Linux x86_64,586f1ab,6c898eb,1940000,684940,-64.8404,-66.3897,-63.2197,3,40
+jpeg_decode_tiled_jpeg_rgb_u8,de19636058197e6dbf1eb7ebe14483d34afd43b5c70cf260ab820fb0c375ade5,Ryzen 7900X Linux x86_64,586f1ab,6c898eb,1370000,2090000,51.2131,37.6790,66.0777,3,40
