@@ -11,7 +11,7 @@ pub enum DeflateLevel {
     Fast = 1,
     /// The conservative choice between speed and ratio.
     #[default]
-    Balanced = 6,
+    Balanced = 7,
     /// The best compression available with Deflate.
     Best = 9,
 }
