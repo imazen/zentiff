@@ -264,8 +264,7 @@ impl<E> fmt::Display for DecodeError<E> {
         write!(f, "Decode Error")
     }
 }
-#[cfg(feature = "std")]
-impl<E: std::error::Error> std::error::Error for DecodeError<E> {}
+impl<E: core::error::Error> core::error::Error for DecodeError<E> {}
 
 pub(crate) enum Line2dStatus {
     Complete,
