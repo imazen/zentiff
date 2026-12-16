@@ -291,12 +291,7 @@ fn build_gray_hpredict_tiff(
         }
     }
 
-    let data = {
-        use std::io::Write;
-        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-        z.write_all(&data).unwrap();
-        z.finish().unwrap()
-    };
+    let data = zenflate::zlib_compress(&data, zenflate::CompressionLevel::libdeflate(6)).unwrap();
 
     // Classic little-endian TIFF: header, strip data, then a single IFD.
     let mut out = Vec::new();

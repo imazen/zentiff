@@ -340,7 +340,6 @@ checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
 dependencies = [
  "crc32fast",
  "miniz_oxide",
- "zlib-rs",
 ]
 
 [[package]]
@@ -1413,6 +1412,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "zenflate"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b278ba8a05527fde5f5c161777f2cfef172fc461b6840268558a447cb6df6168"
+dependencies = [
+ "archmage",
+ "enough",
+ "how-far",
+ "magetypes",
+]
+
+[[package]]
 name = "zenhash"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1500,7 +1511,6 @@ dependencies = [
  "bytemuck",
  "codec-corpus",
  "enough",
- "flate2",
  "half",
  "image-webp",
  "lerc-rs",
@@ -1513,6 +1523,7 @@ dependencies = [
  "zencodec",
  "zencodec-io",
  "zencodec-testkit",
+ "zenflate",
  "zenjpeg",
  "zenmeta",
  "zenpixels",
@@ -1555,12 +1566,6 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
-
-[[package]]
-name = "zlib-rs"
-version = "0.6.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e4ed0bf7436019eef56a2c8f4a7a7b420b63852ef94040b93a82877682feb14"
 
 [[package]]
 name = "zmij"

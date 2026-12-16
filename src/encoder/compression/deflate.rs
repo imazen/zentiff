@@ -1,5 +1,5 @@
 use crate::tiff::encoder::compression::*;
-use flate2::{write::ZlibEncoder, Compression as FlateCompression};
+use zenflate::CompressionLevel;
 
 /// The level of compression used by the Deflate algorithm.
 /// It allows trading compression ratio for compression speed.
@@ -19,14 +19,14 @@ pub enum DeflateLevel {
 /// The Deflate algorithm used to compress image data in TIFF files.
 #[derive(Debug, Clone, Copy)]
 pub struct Deflate {
-    level: FlateCompression,
+    level: CompressionLevel,
 }
 
 impl Deflate {
     /// Create a new deflate compressor with a specific level of compression.
     pub fn with_level(level: DeflateLevel) -> Self {
         Self {
-            level: FlateCompression::new(level as u32),
+            level: CompressionLevel::libdeflate(level as u32),
         }
     }
 }
@@ -47,10 +47,9 @@ impl Compression for Deflate {
 
 impl CompressionAlgorithm for Deflate {
     fn write_to<W: Write>(&mut self, writer: &mut W, bytes: &[u8]) -> Result<u64, io::Error> {
-        let mut encoder = ZlibEncoder::new(writer, self.level);
-        encoder.write_all(bytes)?;
-        encoder.try_finish()?;
-        Ok(encoder.total_out())
+        let compressed = zenflate::zlib_compress(bytes, self.level).map_err(io::Error::other)?;
+        writer.write_all(&compressed)?;
+        Ok(compressed.len() as u64)
     }
 }
 

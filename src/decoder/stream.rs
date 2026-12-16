@@ -125,9 +125,14 @@ impl<R: Read> EndianReader<R> {
 // # READERS
 //
 
-/// Type alias for the deflate Reader
+/// Read a zlib-compressed strip or tile.
 #[cfg(feature = "deflate")]
-pub type DeflateReader<R> = flate2::read::ZlibDecoder<R>;
+pub(crate) fn deflate_reader(reader: impl Read) -> impl Read {
+    zenflate::StreamDecompressor::zlib(
+        zenflate::BufReadSource(BufReader::new(reader)),
+        zenflate::DEFAULT_CAPACITY,
+    )
+}
 
 //
 // ## LZW Reader

@@ -86,7 +86,7 @@ fn unwrap_blob(compressed: Vec<u8>, method: u32, limit: usize) -> TiffResult<Vec
     match method {
         0 => Ok(compressed),
         #[cfg(feature = "deflate")]
-        1 => read_bounded(flate2::read::ZlibDecoder::new(&compressed[..]), limit),
+        1 => read_bounded(super::stream::deflate_reader(&compressed[..]), limit),
         #[cfg(feature = "zstd")]
         2 => read_bounded(zstd::Decoder::new(&compressed[..])?, limit),
         #[cfg(all(feature = "zstd-safe-rust", not(feature = "zstd")))]

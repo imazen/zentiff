@@ -846,9 +846,9 @@ impl Image {
             CompressionMethod::ZSTD => Box::new(zrip_decode::streaming::FrameDecoder::new(reader)),
             CompressionMethod::PackBits => Box::new(PackBitsReader::new(reader, compressed_length)),
             #[cfg(feature = "deflate")]
-            CompressionMethod::Deflate | CompressionMethod::OldDeflate => {
-                Box::new(super::stream::DeflateReader::new(reader))
-            }
+            CompressionMethod::Deflate | CompressionMethod::OldDeflate => Box::new(
+                super::stream::deflate_reader(reader.take(compressed_length)),
+            ),
             #[cfg(feature = "jpeg")]
             CompressionMethod::ModernJPEG => {
                 if jpeg_tables.is_some() && compressed_length < 2 {
