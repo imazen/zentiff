@@ -1319,6 +1319,7 @@ impl Image {
             limits,
         } = reader;
 
+        #[cfg_attr(not(any(feature = "lerc", feature = "deflate")), allow(unused_mut))]
         let mut decompressed_byte_order = if self.decompression_to_host_endian {
             ByteOrder::native()
         } else {
