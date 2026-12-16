@@ -237,19 +237,19 @@ jobs:
   # ==========================================================================
   msrv:
     if: github.repository_owner == 'imazen'
-    name: MSRV (1.99)
+    name: MSRV (1.93)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
       - name: Install MSRV toolchain
-        run: rustup toolchain install 1.99.0 --no-self-update --profile minimal
+        run: rustup toolchain install 1.93.0 --no-self-update --profile minimal
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
       - name: Check MSRV
-        run: cargo +1.99.0 check --locked --all-features
+        run: cargo +1.93.0 check --locked --all-features
 
   tiff-inventory-oracle:
     if: github.repository_owner == 'imazen'

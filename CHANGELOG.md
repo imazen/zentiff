@@ -63,7 +63,8 @@ The vendored code retains its MIT notices.
   error variants should use the current `TiffError` categories and keep a
   wildcard arm. `TiffDecodeOutput` no longer provides `UnwindSafe` and
   `RefUnwindSafe`.
-- The minimum supported Rust version rises from 1.93 to 1.99.
+- The minimum supported Rust version is 1.93, required by the optional
+  `zenjpeg` backend.
 
 ## [0.1.2] - 2026-04-17
 

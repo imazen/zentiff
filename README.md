@@ -1,4 +1,4 @@
-# zentiff [![crates.io](https://img.shields.io/crates/v/zentiff?style=flat-square)](https://crates.io/crates/zentiff) [![docs.rs](https://img.shields.io/docsrs/zentiff?style=flat-square)](https://docs.rs/zentiff/latest/zentiff/) ![MSRV 1.99](https://img.shields.io/badge/MSRV-1.99-blue?style=flat-square)
+# zentiff [![crates.io](https://img.shields.io/crates/v/zentiff?style=flat-square)](https://crates.io/crates/zentiff) [![docs.rs](https://img.shields.io/docsrs/zentiff?style=flat-square)](https://docs.rs/zentiff/latest/zentiff/) ![MSRV 1.93](https://img.shields.io/badge/MSRV-1.93-blue?style=flat-square)
 
 <!-- crates.io:skip-start -->
 <img alt="" width="32" height="32" src="https://raw.githubusercontent.com/imazen/zentiff/main/assets/icon.svg">
@@ -78,7 +78,8 @@ encode accept an `enough::Stop` for cooperative cancellation and return
 
 | Feature | Availability | Purpose |
 |---|---|---|
-| `std`, `deflate`, `lzw` | Default | TIFF I/O with Deflate, LZW, JPEG, and CCITT Group 3/4 enabled by the default feature set |
+| `default` | Default | Enables `std`, `deflate`, and `lzw` |
+| `std` | Enabled by `default` | Enables `deflate`, `fax`, `jpeg`, and `lzw` |
 | `fax`, `jpeg`, `webp`, `zstd` | Selectable | CCITT, JPEG, WebP, and Zstandard decoding |
 | `all-codecs` | Opt in | Enables the common compression features and `zenjpeg` |
 | `zenjpeg` | Opt in | Alternate JPEG-in-TIFF decoding for supported 8-bit and 12-bit pages |
@@ -86,13 +87,13 @@ encode accept an `enough::Stop` for cooperative cancellation and return
 | `zencodec`, `inventory`, `collections` | Opt in | Codec traits, byte-range inventory, and page and region APIs |
 | `_palette`, `__expert` | Opt in | Palette expansion and encoder parameters for calibration |
 
-TIFF I/O uses the Rust standard library with any feature set.
+Zentiff always links Rust's standard library.
 
 ## Upgrading from 0.1.2
 
 Match `TiffInfo::color_type` against `zentiff::TiffColorType`. Update shared
 pixel and codec types to zenpixels 0.6 and zencodec 0.2. Match file-format
-limitations with `TiffError::UnsupportedFeature`. Rust 1.99 or newer is
+limitations with `TiffError::UnsupportedFeature`. Rust 1.93 or newer is
 required. See the [changelog](https://github.com/imazen/zentiff/blob/main/CHANGELOG.md).
 
 ### Production supply chain
