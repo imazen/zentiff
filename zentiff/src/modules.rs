@@ -30,6 +30,8 @@ pub mod sweep;
 //#[cfg(feature = "zennode")]
 //pub mod zennode_defs;
 
+#[cfg(feature = "collections")]
+pub use decode::region::decode_region;
 pub use decode::{TiffColorType, TiffDecodeConfig, TiffDecodeOutput, TiffInfo, decode, probe};
 /// Cross-codec uniformity bundle (`__expert`-gated). Mirrors `zenjpeg`'s
 /// `InternalParams` so external pipelines (calibration sweeps, picker

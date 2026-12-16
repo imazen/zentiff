@@ -48,6 +48,7 @@ whereat = { version = "0.1.5", default-features = false }
 enough = { version = "0.4.5", default-features = false }
 zenpixels = { version = ">=0.6.0, <0.7.0", default-features = false, features = ["icc"] }
 zencodec = { version = ">=0.2.0, <0.3.0", optional = true }
+zencodec-io = { version = "0.1.0", features = ["std"], optional = true }
 zenmeta = { version = "0.1.0", default-features = false, optional = true }
 # Two zencodec-adapter uses, gated under `zencodec` so the no_std core stays
 # dependency-free: (1) orientation baking (apply_orientation) for the bake
@@ -95,7 +96,7 @@ zstd-safe-rust = ["dep:zrip-decode"]
 # gamut) be written as ICC, TIFF's only colour carrier, without a CMS.
 zencodec = ["dep:zencodec", "dep:zenmeta", "dep:zenpixels-convert", "zenpixels-convert/icc-db", "zencodec/std"]
 inventory = ["zencodec", "zenmeta/inventory"]
-collections = ["zencodec", "zenmeta/inventory"]
+collections = ["zencodec", "dep:zencodec-io", "zenmeta/inventory"]
 # Opt-in palette TIFF expansion.
 _palette = []
 # Expert-only cross-codec uniformity knobs. Pure visibility gate (no deps):
@@ -187,6 +188,11 @@ path = "zentiff/tests/panic_isolation.rs"
 [[test]]
 name = "roundtrip"
 path = "zentiff/tests/roundtrip.rs"
+
+[[test]]
+name = "region"
+path = "zentiff/tests/region.rs"
+required-features = ["collections"]
 
 [[test]]
 name = "sansio"

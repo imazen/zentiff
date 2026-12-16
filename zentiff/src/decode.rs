@@ -22,6 +22,9 @@ use crate::error::{Result, TiffError};
 
 #[path = "exif.rs"]
 mod exif;
+#[cfg(feature = "collections")]
+#[path = "region.rs"]
+pub(crate) mod region;
 
 /// An enumeration over supported color types and their bit depths
 #[derive(Copy, PartialEq, Eq, Debug, Clone, Hash)]
@@ -1156,32 +1159,42 @@ pub(crate) fn descriptor_for_info(info: &TiffInfo) -> Result<PixelFormat> {
             )));
         }
     };
-    if let Some(icc) = &info.icc_profile
-        && let Some(class) = icc_color_space(icc)
-    {
-        let layout = spec.layout();
-        let compatible = match class {
-            IccColorSpace::Gray => layout.order().is_gray_family(),
-            IccColorSpace::Rgb => {
-                layout.order().is_rgb_family()
-                    && !matches!(
-                        info.color_type,
-                        TiffColorType::CMYK(_) | TiffColorType::CMYKA(_)
-                    )
-            }
-            _ => false,
-        };
-        if compatible {
-            let color = ColorSpace::from_icc(
-                Arc::from(icc.as_slice()),
-                spec.color().alpha(),
-                RenderingIntent::RelativeColorimetric,
-            )
-            .map_err(invalid_format)?;
-            spec = PixelFormat::new(layout, color).map_err(invalid_format)?;
+    descriptor_with_icc(spec, info.color_type, info.icc_profile.as_deref())
+}
+
+fn descriptor_with_icc(
+    spec: PixelFormat,
+    color_type: TiffColorType,
+    icc: Option<&[u8]>,
+) -> Result<PixelFormat> {
+    let Some(icc) = icc else { return Ok(spec) };
+    let layout = spec.layout();
+    let compatible = match icc_color_space(icc) {
+        Some(IccColorSpace::Gray) => layout.order().is_gray_family(),
+        Some(IccColorSpace::Rgb) => {
+            layout.order().is_rgb_family()
+                && !matches!(color_type, TiffColorType::CMYK(_) | TiffColorType::CMYKA(_))
         }
+        _ => false,
+    };
+    if !compatible {
+        return Ok(spec);
     }
-    Ok(spec)
+    let color = ColorSpace::from_icc(
+        Arc::from(icc),
+        spec.color().alpha(),
+        RenderingIntent::RelativeColorimetric,
+    )
+    .map_err(|err| {
+        at!(TiffError::Buffer(zenpixels::BufferError::InvalidFormat(
+            *err.error()
+        )))
+    })?;
+    PixelFormat::new(layout, color).map_err(|err| {
+        at!(TiffError::Buffer(zenpixels::BufferError::InvalidFormat(
+            *err.error()
+        )))
+    })
 }
 
 pub(crate) fn icc_color_space(icc: &[u8]) -> Option<IccColorSpace> {
