@@ -689,6 +689,8 @@ dependencies = [
  "bytemuck",
  "enough",
  "half",
+ "how-far",
+ "imgref",
  "lerc-rs",
  "lzma-rust2",
  "quick-error",
