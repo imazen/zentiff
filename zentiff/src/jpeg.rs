@@ -19,6 +19,7 @@ use crate::tiff::decoder::{Decoder, DecodingResult};
 use crate::tiff::tags::Tag;
 use enough::Stop;
 use whereat::at;
+use zenjpeg::container::{MarkerKind, marker};
 use zenjpeg::decoder::{ColorSpace, OutputTarget, PixelFormat};
 
 /// Decode a JPEG page with zenjpeg, or `Ok(None)` when this path does not handle it.
@@ -131,6 +132,15 @@ pub(crate) fn decode_page<R: std::io::Read + std::io::Seek>(
     } else {
         PixelFormat::Rgb
     };
+    let mut jpeg = zenjpeg::decoder::Decoder::new()
+        .output_format(format)
+        .auto_orient(false)
+        .num_threads(1);
+    if precision == 12 {
+        jpeg = jpeg.output_target(OutputTarget::Native16);
+    }
+    let mut merged = Vec::new();
+    let mut checked_header: Option<(usize, &[u8])> = None;
     for (i, (&offset, &count)) in offsets.iter().zip(&counts).enumerate() {
         stop.check().map_err(|e| at!(TiffError::from(e)))?;
         let i = i as u64;
@@ -152,27 +162,37 @@ pub(crate) fn decode_page<R: std::io::Read + std::io::Seek>(
                 ))
             })?;
         // Shared tables: JPEGTables minus its EOI, then the chunk minus its SOI.
-        let merged;
-        let stream = match tables.as_deref() {
+        let (stream, chunk_bytes, table_len) = match tables.as_deref() {
             Some(t) if t.len() >= 4 && chunk.len() >= 2 && chunk[..2] == [0xFF, 0xD8] => {
-                merged = [&t[..t.len() - 2], &chunk[2..]].concat();
-                &merged[..]
+                let table_len = t.len() - 2;
+                let chunk_bytes = &chunk[2..];
+                merged.truncate(table_len);
+                if merged.is_empty() {
+                    merged.extend_from_slice(&t[..table_len]);
+                }
+                merged.extend_from_slice(chunk_bytes);
+                (&merged[..], chunk_bytes, table_len)
             }
-            _ => chunk,
+            _ => (chunk, chunk, 0),
         };
-        let mut jpeg = zenjpeg::decoder::Decoder::new()
-            .output_format(format)
-            .auto_orient(false)
-            .num_threads(1);
-        if precision == 12 {
-            jpeg = jpeg.output_target(OutputTarget::Native16);
-        }
-        let info = jpeg
-            .read_info(stream)
-            .map_err(|e| at!(TiffError::Decode(alloc::format!("JPEG chunk {i}: {e}"))))?;
-        if info.color_space() != color_space || info.precision() != precision {
-            // The stream disagrees with the photometric; image-tiff decides.
-            return Ok(None);
+        if !checked_header
+            .is_some_and(|(len, header)| len == table_len && chunk_bytes.starts_with(header))
+        {
+            let info = jpeg
+                .read_info(stream)
+                .map_err(|e| at!(TiffError::Decode(alloc::format!("JPEG chunk {i}: {e}"))))?;
+            if info.color_space() != color_space || info.precision() != precision {
+                return Ok(None);
+            }
+            // All chunks share the same table bytes. An exact match through SOS
+            // reuses the color-space and precision checks without re-parsing DHT.
+            if i + 1 < offsets.len() as u64 {
+                checked_header = marker::iter(stream)
+                    .find(|span| span.kind == MarkerKind::Sos)
+                    .and_then(|span| (span.offset + 4 + span.payload.len()).checked_sub(table_len))
+                    .and_then(|len| chunk_bytes.get(..len))
+                    .map(|header| (table_len, header));
+            }
         }
         let decoded = jpeg.decode(stream, stop).map_err(|e| match e.kind() {
             // zenjpeg polls the stop inside the page; its reason (cancelled or
