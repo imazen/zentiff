@@ -37,8 +37,13 @@ The vendored code retains its MIT notices.
   TIFF floating-point prediction. The fork expands legacy compression and
   fax support, including LZMA, LERC, PixarLog, NeXT, ThunderScan, RLEW, JBIG,
   and additional Group 3/4 layouts.
-- Enable the `zenjpeg` feature for supported 8-bit and 12-bit JPEG-in-TIFF,
-  or `_palette` for RGB8 palette expansion.
+- Deflate uses zenflate for reading and writing. The default JPEG path
+  uses zenjpeg for supported 8-bit and 12-bit pages. Select `jpeg-legacy`
+  for the remaining JPEG layouts. The optional WebP and Zstandard features
+  use zenwebp and zenzstd.
+- Enable `lzma` and `lerc` to decode those TIFF compression methods.
+  Both are opt-in and included in `all-codecs`. Enable `_palette` for
+  RGB8 palette expansion.
 
 ### Collections and codec integration
 

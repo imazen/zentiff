@@ -74,14 +74,23 @@ encode accept an `enough::Stop` for cooperative cancellation and return
 |---|---|---|
 | `default` | Default | Enables `std`, `deflate`, and `lzw` |
 | `std` | Enabled by `default` | Enables `deflate`, `fax`, `jpeg`, and `lzw` |
-| `fax`, `jpeg`, `webp`, `zstd` | Selectable | CCITT, JPEG, WebP, and Zstandard decoding |
-| `all-codecs` | Opt in | Enables the common compression features and `zenjpeg` |
-| `zenjpeg` | Opt in | Alternate JPEG-in-TIFF decoding for supported 8-bit and 12-bit pages |
-| `zstd-safe-rust` | Opt in | Rust Zstandard decoder when `zstd` is disabled |
+| `deflate`, `lzw` | Enabled by `std` | Read and write Deflate and LZW compression |
+| `fax` | Enabled by `std` | Decode CCITT compression |
+| `jpeg` | Enabled by `std` | Decode 8-bit and 12-bit chunky gray, RGB, and YCbCr JPEG pages with zenjpeg |
+| `zenjpeg` | Selectable | Compatibility alias for `std`, which enables `jpeg` |
+| `jpeg-legacy` | Opt in | Use zune-jpeg for JPEG pages outside zenjpeg's TIFF path |
+| `lzma`, `lerc` | Opt in | LZMA and LERC decoding |
+| `webp`, `zstd` | Opt in | WebP and Zstandard decoding through zenwebp and zenzstd |
+| `zstd-safe-rust` | Opt in | Streaming Zstandard decoder for large chunks when `zstd` is disabled |
+| `all-codecs` | Opt in | Enable Deflate, CCITT, both JPEG paths, LZW, LZMA, LERC, WebP, and zenzstd |
 | `zencodec`, `inventory`, `collections` | Opt in | Codec traits, byte-range inventory, and page and region APIs |
 | `_palette`, `__expert` | Opt in | Palette expansion and encoder parameters for calibration |
 
 Zentiff always links Rust's standard library.
+
+For the previous zune-jpeg output on all supported JPEG pages, disable
+default features and enable `deflate,fax,jpeg-legacy,lzw`. Add `lzma`
+and `lerc` if your inputs use those codecs.
 
 ## Upgrading from 0.1.2
 
@@ -92,12 +101,15 @@ required. See the [changelog](https://github.com/imazen/zentiff/blob/main/CHANGE
 
 ### Production supply chain
 
-The package includes the image-tiff and fax Rust source trees. The default
-profile uses registry dependencies for Deflate, LZW, and JPEG, plus LZMA,
-LERC, numeric types, pixel buffers, and error handling. Optional features add
-WebP and Zstandard backends, zenjpeg, and the zencodec adapters. The
-`zstd` feature links the upstream Zstandard library through `zstd-sys`.
-The zentiff library forbids unsafe Rust in its own code.
+The package includes the image-tiff and CCITT fax source trees. Zentiff,
+zenflate, zenjpeg, zenyuv, and weezl forbid unsafe Rust. Zenflate is built
+with its checked implementation. Archmage and magetypes supply SIMD
+primitives. CI checks those codec crates and the locked inventory of
+support crates, including half and bytemuck.
+
+Optional codecs use zenwebp, zenzstd, zrip-decode, zune-jpeg, lzma-rust2,
+and lerc-rs. The default codecs omit the legacy JPEG, LZMA, and LERC
+backends. TIFF LZW, LZMA, and LERC have no Zen replacement.
 
 ## License
 
