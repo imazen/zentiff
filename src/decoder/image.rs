@@ -97,10 +97,10 @@ pub(crate) struct Image {
     /// `LercParameters` (50674) for LERC compression: version, additional compression.
     pub lerc_params: Vec<u32>,
     /// The old-style JPEG tags (Compression 6).
-    #[cfg(feature = "jpeg")]
+    #[cfg(feature = "jpeg-legacy")]
     pub ojpeg: Option<super::ojpeg::Tags>,
     /// The old-style JPEG header, read with the first chunk decoded.
-    #[cfg(feature = "jpeg")]
+    #[cfg(feature = "jpeg-legacy")]
     pub ojpeg_header: std::sync::OnceLock<Arc<super::ojpeg::Header>>,
     /// The color map (palette) for `PhotometricInterpretation::RGBPalette`.
     /// Contains `3 * 2^BitsPerSample` u16 entries: R values, then G values, then B values.
@@ -389,7 +389,7 @@ impl Image {
 
         // The old-style JPEG tags (512-521) are read through their numbers because `Tag` has no
         // named variants for them.
-        #[cfg(feature = "jpeg")]
+        #[cfg(feature = "jpeg-legacy")]
         let ojpeg = if compression_method == CompressionMethod::JPEG {
             let mut offsets = |tag| -> TiffResult<Vec<u64>> {
                 Ok(tag_reader
@@ -597,9 +597,9 @@ impl Image {
             fill_order,
             t4_options,
             lerc_params,
-            #[cfg(feature = "jpeg")]
+            #[cfg(feature = "jpeg-legacy")]
             ojpeg,
-            #[cfg(feature = "jpeg")]
+            #[cfg(feature = "jpeg-legacy")]
             ojpeg_header: std::sync::OnceLock::new(),
             color_map,
             decompression_to_host_endian: matches!(
@@ -799,14 +799,14 @@ impl Image {
         compression_method: CompressionMethod,
         compressed_length: u64,
         // FIXME: these should be `expect` attributes or we choose another way of passing them.
-        #[cfg_attr(not(feature = "jpeg"), allow(unused_variables))] jpeg_tables: Option<&[u8]>,
+        #[allow(unused_variables)] jpeg_tables: Option<&[u8]>,
         dimensions: (u32, u32),
         samples: u16,
         #[cfg_attr(not(feature = "fax"), allow(unused_variables))] fill_order: u16,
         #[cfg_attr(not(feature = "fax"), allow(unused_variables))] t4_options: u32,
         bits_per_sample: u8,
         #[cfg_attr(
-            not(any(feature = "webp", feature = "fax", feature = "jpeg")),
+            not(any(feature = "webp", feature = "fax", feature = "jpeg-legacy")),
             allow(unused_variables)
         )]
         limits: &super::Limits,
@@ -849,7 +849,7 @@ impl Image {
             CompressionMethod::Deflate | CompressionMethod::OldDeflate => Box::new(
                 super::stream::deflate_reader(reader.take(compressed_length)),
             ),
-            #[cfg(feature = "jpeg")]
+            #[cfg(feature = "jpeg-legacy")]
             CompressionMethod::ModernJPEG => {
                 if jpeg_tables.is_some() && compressed_length < 2 {
                     return Err(TiffError::FormatError(
@@ -1217,12 +1217,12 @@ impl Image {
                 CompressionMethod::JPEG,
             ))
         };
-        #[cfg(not(feature = "jpeg"))]
+        #[cfg(not(feature = "jpeg-legacy"))]
         {
             let _ = (reader, chunk_index, compressed_bytes, rows, limit);
             Err(unsupported())
         }
-        #[cfg(feature = "jpeg")]
+        #[cfg(feature = "jpeg-legacy")]
         {
             let tags = self.ojpeg.as_ref().ok_or_else(unsupported)?;
             // libtiff reads planar old-style JPEG as one scan per plane; not taken yet.
@@ -1871,7 +1871,7 @@ impl Image {
 
 /// Decodes a JPEG stream without color conversion: samples come out in the stream's own color
 /// space, upsampled to full resolution.
-#[cfg(feature = "jpeg")]
+#[cfg(feature = "jpeg-legacy")]
 fn decode_jpeg(jpeg_data: Vec<u8>) -> TiffResult<Vec<u8>> {
     use zune_jpeg::zune_core;
     let mut decoder = zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(jpeg_data));

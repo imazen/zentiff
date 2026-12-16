@@ -651,7 +651,7 @@ impl TiffPolicy<'_> {
                     "read only for YCbCr (PhotometricInterpretation 6), to convert it to RGB",
                 );
             }
-            if cfg!(feature = "zenjpeg") && zenjpeg_page(w, ifd) {
+            if cfg!(feature = "jpeg") && zenjpeg_page(w, ifd) {
                 return Err(
                     "not read for a JPEG page zenjpeg decodes: it converts YCbCr with libjpeg-turbo's fixed tables, as libtiff does",
                 );

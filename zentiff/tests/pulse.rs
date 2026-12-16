@@ -303,7 +303,7 @@ fn an_unstopped_pulse_changes_nothing() {
 
 /// zenjpeg polls the pulse while it decodes a JPEG page; its stop keeps its
 /// reason through zentiff, and the unstopped page still matches libtiff.
-#[cfg(feature = "zenjpeg")]
+#[cfg(feature = "jpeg")]
 mod jpeg_pages {
     use super::*;
 

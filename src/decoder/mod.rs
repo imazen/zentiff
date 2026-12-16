@@ -22,7 +22,7 @@ mod jbig;
 mod lerc_decode;
 mod logluv;
 mod next;
-#[cfg(feature = "jpeg")]
+#[cfg(feature = "jpeg-legacy")]
 mod ojpeg;
 #[cfg(feature = "deflate")]
 mod pixarlog;

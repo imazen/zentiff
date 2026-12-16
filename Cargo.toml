@@ -74,15 +74,13 @@ zencodec-io = "0.1.0"
 
 [features]
 default = ["std", "deflate", "lzw"]
-all-codecs = ["deflate", "fax", "jpeg", "lzw", "webp", "zstd", "zenjpeg"]
+all-codecs = ["deflate", "fax", "jpeg", "jpeg-legacy", "lzw", "webp", "zstd", "zenjpeg"]
 std = ["deflate", "fax", "jpeg", "lzw", "enough/std", "whereat/std"]
 deflate = ["dep:zenflate"]
 fax = []
-jpeg = ["dep:zune-jpeg"]
-# Decode 8- and 12-bit gray, RGB and YCbCr JPEG pages with zenjpeg instead of image-tiff's
-# zune-jpeg: matching libtiff with libjpeg-turbo (12-bit through zenjpeg's `extended-jpeg`,
-# which also brings arithmetic coding and lossless JPEG). Other JPEG pages keep using `jpeg`.
-zenjpeg = ["std", "dep:zenjpeg", "zenjpeg/extended-jpeg"]
+jpeg = ["dep:zenjpeg", "zenjpeg/extended-jpeg"]
+zenjpeg = ["std"]
+jpeg-legacy = ["dep:zune-jpeg"]
 lzw = ["dep:weezl"]
 webp = ["dep:image-webp"]
 zstd = ["dep:zstd"]

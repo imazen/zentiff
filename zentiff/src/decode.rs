@@ -768,11 +768,17 @@ pub(crate) fn decode_selected(
 
         // JPEG pages zenjpeg handles decode there, already as RGB (or gray),
         // byte-identical to libtiff with libjpeg-turbo.
-        #[cfg(feature = "zenjpeg")]
+        #[cfg(feature = "jpeg")]
         let jpeg =
             crate::jpeg::decode_page(&mut decoder, data, width, height, config.alloc_pref, cancel)?;
-        #[cfg(not(feature = "zenjpeg"))]
+        #[cfg(not(feature = "jpeg"))]
         let jpeg: Option<tiff::decoder::DecodingResult> = None;
+        #[cfg(all(feature = "jpeg", not(feature = "jpeg-legacy")))]
+        if info.compression == Some(7) && jpeg.is_none() {
+            return Err(at!(TiffError::UnsupportedFeature(
+                "JPEG-in-TIFF page requires the jpeg-legacy feature".into()
+            )));
+        }
         // YCbCr samples from image-tiff need converting; zenjpeg already returned RGB, so its
         // pages never read YCbCrCoefficients / ReferenceBlackWhite.
         let ycbcr = match color_type {

@@ -7,7 +7,7 @@
 //! `OutputTarget::Native16`, sample-equal to libjpeg-turbo 3.2.0), which is what libtiff returns
 //! for them, held in u16 as zentiff holds other 9-16-bit samples. Pages outside that set (other
 //! photometrics or depths, extra samples, planar data, a JPEG stream whose color space or
-//! precision disagrees with the tags) return `None` and go through image-tiff instead.
+//! precision disagrees with the tags) return `None` for the opt-in legacy decoder.
 
 // `DecodingResult` and `Decoder::find_tag` are the crates.io tiff 0.11.3 API, which published
 // builds use; the workspace's image-tiff fork deprecates them in favour of names 0.11.3 lacks.

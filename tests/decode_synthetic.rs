@@ -804,7 +804,7 @@ fn lerc() {
 }
 
 /// A baseline JPEG split the way old-style JPEG TIFFs store it.
-#[cfg(feature = "jpeg")]
+#[cfg(feature = "jpeg-legacy")]
 struct JpegParts {
     /// The whole stream.
     stream: Vec<u8>,
@@ -818,7 +818,7 @@ struct JpegParts {
     intervals: Vec<Vec<u8>>,
 }
 
-#[cfg(feature = "jpeg")]
+#[cfg(feature = "jpeg-legacy")]
 fn jpeg_parts(stream: Vec<u8>) -> JpegParts {
     let (mut q, mut huffman) = (Vec::new(), Vec::new());
     let mut pos = 2;
@@ -872,7 +872,7 @@ fn jpeg_parts(stream: Vec<u8>) -> JpegParts {
 }
 
 /// zune-jpeg's decode of a JPEG stream, in the stream's own color space.
-#[cfg(feature = "jpeg")]
+#[cfg(feature = "jpeg-legacy")]
 fn zune_decode(stream: &[u8]) -> Vec<u8> {
     use zune_jpeg::zune_core;
     let mut decoder =
@@ -892,7 +892,7 @@ fn zune_decode(stream: &[u8]) -> Vec<u8> {
 /// decode as zune-jpeg decodes the original stream (libtiff 4.7.2 agrees on the luma of its
 /// five old-style JPEG test files to within 1).
 #[test]
-#[cfg(feature = "jpeg")]
+#[cfg(feature = "jpeg-legacy")]
 fn old_style_jpeg() {
     let (width, height) = (40usize, 32usize);
     let pixel =

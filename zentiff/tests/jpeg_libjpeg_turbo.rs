@@ -4,7 +4,7 @@
 //! Pillow 13.0.0's `Image.convert("RGB")`) decodes from each tiff-conformance file, recorded
 //! 2026-10-25. The same comparison over 64 generated JPEG TIFFs (4:4:4, 4:2:2, 4:2:0; q30/75/95;
 //! strips and tiles; odd sizes; gray; RGB photometric) found every one byte-identical.
-#![cfg(feature = "zenjpeg")]
+#![cfg(feature = "jpeg")]
 
 use enough::Unstoppable;
 use zentiff::{TiffDecodeConfig, decode};
