@@ -73,6 +73,10 @@ jobs:
       - name: Verify FFmpeg oracle
         run: ffmpeg -version
 
+      - name: Check default codec dependencies
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: python3 .github/scripts/check-default-codecs.py
+
       - name: Test (default features)
         run: cargo test --locked
 
