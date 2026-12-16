@@ -813,7 +813,8 @@ impl Image {
                 feature = "webp",
                 feature = "fax",
                 feature = "jpeg-legacy",
-                feature = "lzma"
+                feature = "lzma",
+                feature = "zstd"
             )),
             allow(unused_variables)
         )]
@@ -849,9 +850,23 @@ impl Image {
                 usize::try_from(compressed_length)?,
             )),
             #[cfg(feature = "zstd")]
-            CompressionMethod::ZSTD => Box::new(zstd::Decoder::new(reader)?),
+            CompressionMethod::ZSTD => {
+                let mut compressed = Vec::new();
+                compressed
+                    .try_reserve_exact(usize::try_from(compressed_length)?)
+                    .map_err(|_| TiffError::LimitsExceeded)?;
+                reader
+                    .take(compressed_length)
+                    .read_to_end(&mut compressed)?;
+                Box::new(Cursor::new(super::stream::decode_zstd(
+                    &compressed,
+                    limits.intermediate_buffer_size,
+                )?))
+            }
             #[cfg(all(not(feature = "zstd"), feature = "zstd-safe-rust"))]
-            CompressionMethod::ZSTD => Box::new(zrip_decode::streaming::FrameDecoder::new(reader)),
+            CompressionMethod::ZSTD => Box::new(zrip_decode::streaming::FrameDecoder::new(
+                reader.take(compressed_length),
+            )),
             CompressionMethod::PackBits => Box::new(PackBitsReader::new(reader, compressed_length)),
             #[cfg(feature = "deflate")]
             CompressionMethod::Deflate | CompressionMethod::OldDeflate => Box::new(
