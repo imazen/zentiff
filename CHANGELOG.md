@@ -38,8 +38,9 @@ The vendored code retains its MIT notices.
   fax support, including LZMA, LERC, PixarLog, NeXT, ThunderScan, RLEW, JBIG,
   and additional Group 3/4 layouts.
 - Deflate uses zenflate for reading and writing. The default JPEG path
-  uses zenjpeg for supported 8-bit and 12-bit pages. Select `jpeg-legacy`
-  for the remaining JPEG layouts. The optional WebP and Zstandard features
+  uses zenjpeg for 8-bit and 12-bit pages, including WhiteIsZero gray, CMYK,
+  separate-plane RGB, and RGB with an extra sample. Select `jpeg-legacy`
+  to reproduce the prior JPEG decoder output. Optional WebP and Zstandard
   use zenwebp and zenzstd.
 - Enable `lzma` and `lerc` to decode those TIFF compression methods.
   Both are opt-in and included in `all-codecs`. Enable `_palette` for

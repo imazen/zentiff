@@ -76,7 +76,7 @@ encode accept an `enough::Stop` for cooperative cancellation and return
 | `std` | Enabled by `default` | Enables `deflate`, `fax`, `jpeg`, and `lzw` |
 | `deflate`, `lzw` | Enabled by `std` | Read and write Deflate and LZW compression |
 | `fax` | Enabled by `std` | Decode CCITT compression |
-| `jpeg` | Enabled by `std` | Decode 8-bit and 12-bit chunky gray, RGB, and YCbCr JPEG pages with zenjpeg |
+| `jpeg` | Enabled by `std` | Decode JPEG pages with zenjpeg, including native 12-bit samples |
 | `zenjpeg` | Selectable | Compatibility alias for `std`, which enables `jpeg` |
 | `jpeg-legacy` | Opt in | Use zune-jpeg for JPEG pages outside zenjpeg's TIFF path |
 | `lzma`, `lerc` | Opt in | LZMA and LERC decoding |
@@ -88,9 +88,9 @@ encode accept an `enough::Stop` for cooperative cancellation and return
 
 Zentiff always links Rust's standard library.
 
-`jpeg-legacy` handles compatible JPEG pages with WhiteIsZero, CMYK,
-separate sample planes, extra samples, or TIFF tags that disagree with the
-JPEG header.
+The default JPEG path handles WhiteIsZero gray, CMYK, separate-plane RGB,
+and RGB with an extra sample. It reads each tile's JPEG header when the encoded
+color space differs from the TIFF photometric tag.
 
 For the previous zune-jpeg output on all supported JPEG pages, disable
 default features and enable `deflate,fax,jpeg-legacy,lzw`. Add `lzma`

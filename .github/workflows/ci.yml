@@ -88,6 +88,10 @@ jobs:
         if: runner.os == 'Linux' && runner.arch == 'X64'
         run: cargo test --locked --no-default-features --features fax --test fax
 
+      - name: Test standalone legacy JPEG feature
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: cargo test --locked --no-default-features --features jpeg-legacy --test jpeg_libjpeg_turbo
+
       - name: Test inventory disabled and sans-I/O with zencodec enabled
         run: cargo test -p zentiff --features zencodec --test inventory_feature --test shared_contracts --test sansio
 
