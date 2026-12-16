@@ -417,7 +417,6 @@ fn every_unit_fixture_part_list_is_pinned() {
         (Field, c(282), 45, 53, M(Resolution), None, 0),
         (Field, c(283), 53, 61, M(Resolution), None, 0),
         (Field, c(270), 61, 74, M(Exif), None, 0),
-        (Field, c(270), 68, 74, Dropped, None, 1),
         (Field, c(285), 74, 83, Dropped, None, 0),
         (Gap, n.clone(), 83, 84, Padding, None, 0),
         (Field, c(700), 84, 96, M(Xmp), None, 0),
@@ -429,8 +428,8 @@ fn every_unit_fixture_part_list_is_pinned() {
         (Field, c(33434), 148, 156, M(Exif), None, 0),
         (Field, c(36867), 156, 176, M(Exif), None, 0),
         (Field, c(37500), 176, 186, M(Exif), None, 0),
-        (Field, c(50000), 186, 194, Dropped, None, 0),
-        (Field, c(2), 194, 218, Skipped, None, 0),
+        (Field, c(50000), 186, 194, M(Exif), None, 0),
+        (Field, c(2), 194, 218, M(Exif), None, 0),
         (Extent, c(273), 218, 219, Skipped, None, 0),
         (Gap, n.clone(), 219, 220, Padding, None, 0),
         (Extent, c(273), 220, 221, Skipped, None, 0),
@@ -464,19 +463,19 @@ fn every_unit_fixture_part_list_is_pinned() {
         (Field, c(34377), 496, 508, Skipped, None, 1),
         (Field, c(34665), 508, 520, Structure, None, 1),
         (Field, c(34675), 520, 532, M(Icc), None, 1),
-        (Field, c(34853), 532, 544, Skipped, None, 1),
+        (Field, c(34853), 532, 544, Structure, None, 1),
         (Field, c(65000), 544, 556, Unknown, None, 1),
-        (Ifd, n.clone(), 560, 578, Skipped, None, 0),
-        (Field, c(1), 562, 574, Skipped, None, 1),
+        (Ifd, n.clone(), 560, 578, Structure, None, 0),
+        (Field, c(1), 562, 574, M(Exif), None, 1),
         (Ifd, n.clone(), 578, 644, Structure, None, 0),
         (Field, c(33434), 580, 592, M(Exif), None, 1),
         (Field, c(36867), 592, 604, M(Exif), None, 1),
         (Field, c(37500), 604, 616, M(Exif), None, 1),
-        (Field, c(40965), 616, 628, M(Exif), None, 1),
-        (Field, c(50000), 628, 640, Dropped, None, 1),
-        (Ifd, n.clone(), 644, 674, Skipped, None, 0),
-        (Field, c(0), 646, 658, Skipped, None, 1),
-        (Field, c(2), 658, 670, Skipped, None, 1),
+        (Field, c(40965), 616, 628, Structure, None, 1),
+        (Field, c(50000), 628, 640, M(Exif), None, 1),
+        (Ifd, n.clone(), 644, 674, Structure, None, 0),
+        (Field, c(0), 646, 658, M(Exif), None, 1),
+        (Field, c(2), 658, 670, M(Exif), None, 1),
         (Ifd, n.clone(), 674, 764, Skipped, None, 0),
         (Field, c(254), 676, 688, Skipped, None, 1),
         (Field, c(256), 688, 700, Skipped, None, 1),
@@ -716,10 +715,10 @@ fn encoder_output_passes_check_inventory() {
                             "big={big} {compression:?}: no {kind:?} part\n{inv}"
                         );
                     }
-                    // The encoder writes the GPS IFD; the decoder never reads it.
+                    // The encoder writes a GPS IFD, and the decoder rebases it.
                     assert!(
                         inv.parts().iter().any(|p| p.kind() == PartKind::Ifd
-                            && p.disposition() == Disposition::Skipped
+                            && p.disposition() == Disposition::Structure
                             && p.detail().is_some_and(|d| d.starts_with("GPS IFD"))),
                         "{inv}"
                     );
@@ -1322,51 +1321,98 @@ fn unread_parts_do_not_influence_decode() {
 
 // ── Findings the inventory encodes ─────────────────────────────────────
 
-/// zentiff rebuilds EXIF from parsed values and writes values of some types
-/// back empty (`decode.rs` `serialize_exif_ifd`): the fixture's FLOAT[2]
-/// entry 50000 comes out as UNDEFINED with count 0. The inventory reports
-/// that entry and its value as `Dropped`; if the serializer changes, update
-/// `TiffPolicy::exif_kept` and this test together.
 #[test]
-fn exif_reserialization_drops_what_the_inventory_says() {
-    use std::borrow::Cow;
-    use zencodec::decode::Decode;
+fn exif_rebases_subdirectories_and_retains_raw_types_and_values() {
+    use zencodec::exif::ClassicTiff;
+
     let data = every_unit_fixture();
-    let out = TiffDecoderCodecConfig::new()
-        .job()
-        .decoder(Cow::Borrowed(&data), &[])
-        .and_then(|d| d.decode())
-        .unwrap();
-    let exif = out
-        .info()
-        .embedded_metadata
-        .exif
-        .clone()
-        .expect("EXIF surfaced");
-    // A little-endian TIFF blob with one IFD at offset 8.
-    let n = u16::from_le_bytes([exif[8], exif[9]]) as usize;
-    let entry = (0..n)
-        .map(|i| &exif[10 + 12 * i..22 + 12 * i])
-        .find(|e| u16::from_le_bytes([e[0], e[1]]) == 50000)
-        .expect("entry 50000 kept");
+    let decoded = zentiff::decode(&data, &Default::default(), &enough::Unstoppable).unwrap();
+    let exif = decoded.info.exif.unwrap();
+    let tiff = ClassicTiff::parse(&exif).unwrap();
+    let root = tiff.ifd0_offset;
+    let ptr = |directory, tag| {
+        let entry = tiff.find_entry(directory, tag).unwrap();
+        assert_eq!((entry.kind, entry.count), (4, 1));
+        u32::from_le_bytes(entry.value.try_into().unwrap()) as usize
+    };
+    let exif = ptr(root, 34665);
+    let gps = ptr(root, 34853);
+    let interop = ptr(exif, 40965);
+    let float = tiff.find_entry(exif, 50000).unwrap();
+    assert_eq!((float.kind, float.count), (11, 2));
     assert_eq!(
-        u16::from_le_bytes([entry[2], entry[3]]),
-        7,
-        "written as UNDEFINED"
+        float.value,
+        [1.5f32.to_le_bytes(), 2.5f32.to_le_bytes()].concat()
     );
+    let gps_version = tiff.find_entry(gps, 0).unwrap();
     assert_eq!(
-        u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]),
-        0,
-        "with no value"
+        (gps_version.kind, gps_version.count, gps_version.value),
+        (1, 4, &[2, 3, 0, 0][..])
     );
+    assert_eq!(tiff.find_entry(interop, 1).unwrap().value, b"R98\0");
+    assert_eq!(tiff.find_entry(root, 270).unwrap().value, &data[61..74]);
     let inv = inventory(&data);
     for p in inv
         .parts()
         .iter()
         .filter(|p| *p.tag() == PartTag::Code(50000))
     {
-        assert_eq!(p.disposition(), Disposition::Dropped, "{inv}");
+        assert_eq!(
+            p.disposition(),
+            Disposition::Metadata(MetadataKind::Exif),
+            "{inv}"
+        );
     }
+}
+
+#[test]
+fn exif_budget_skip_reports_loss_and_keeps_other_values() {
+    let mut w = W::new();
+    let strip = w.put(&[1, 2, 3, 4]);
+    let huge = w.put(&vec![0xA7; 900_000]);
+    let exif = w.ifd(
+        &[
+            at(50000, 7, 900_000, huge),
+            inline(50001, 6, 3, &[1, 255, 128]),
+        ],
+        0,
+    );
+    let mut entries = page(strip);
+    entries.push(inline(315, 2, 4, &[b'A', 0, 0xe9, b'B']));
+    entries.push(long(34665, exif));
+    entries.sort_by_key(|entry| entry.tag);
+    let ifd = w.ifd(&entries, 0);
+    w.set_ifd0(ifd);
+
+    let config = zentiff::TiffDecodeConfig::default().with_max_memory(768 << 10);
+    let decoded = zentiff::decode(&w.b, &config, &enough::Unstoppable).unwrap();
+    assert_eq!(
+        decoded.pixels.as_view().as_contiguous_bytes().unwrap(),
+        [1, 2, 3, 4]
+    );
+    assert!(
+        decoded
+            .info
+            .metadata_warnings()
+            .iter()
+            .any(|notice| notice.contains("EXIF") && notice.contains("size limit"))
+    );
+    let bytes = decoded.info.exif.unwrap();
+    let exif = zencodec::exif::ClassicTiff::parse(&bytes).unwrap();
+    let root = exif.ifd0_offset;
+    let artist = exif.find_entry(root, 315).unwrap();
+    assert_eq!(
+        (artist.kind, artist.count, artist.value),
+        (2, 4, &[b'A', 0, 0xe9, b'B'][..])
+    );
+    let pointer = exif.find_entry(root, 34665).unwrap();
+    let sub = u32::from_le_bytes(pointer.value.try_into().unwrap()) as usize;
+    assert!(exif.find_entry(sub, 50000).is_none());
+    let signed = exif.find_entry(sub, 50001).unwrap();
+    assert_eq!(
+        (signed.kind, signed.count, signed.value),
+        (6, 3, &[1, 255, 128][..])
+    );
 }
 
 /// A 1x1 gray BigTIFF whose IFD0 optionally starts with an entry of an
@@ -1764,7 +1810,7 @@ fn pages_after_a_rejected_page_are_skipped() {
 /// `decoding_buffer_size / size_of::<Value>()` fails to read and is dropped;
 /// a job's memory limit lowers that bound.
 #[test]
-fn values_over_the_value_limit_are_dropped() {
+fn values_over_the_value_limit_are_dropped_with_warnings() {
     let limit = tiff::decoder::Limits::default().decoding_buffer_size
         / std::mem::size_of::<tiff::decoder::ifd::Value>();
     for (n, surfaced) in [(limit, true), (limit + 1, false)] {
@@ -1785,6 +1831,14 @@ fn values_over_the_value_limit_are_dropped() {
             decode_summary(&data).unwrap().2[1].is_some(),
             surfaced,
             "{n}"
+        );
+        let probe = TiffDecoderCodecConfig::new().job().probe(&data).unwrap();
+        assert_eq!(
+            probe
+                .warnings
+                .iter()
+                .any(|msg| msg.contains("XMP metadata omitted")),
+            !surfaced
         );
         if surfaced {
             assert_eq!(v.disposition(), Disposition::Metadata(MetadataKind::Xmp));
@@ -1827,6 +1881,20 @@ fn values_over_the_value_limit_are_dropped() {
             decode_with(job(), &data).unwrap().2[2].is_some(),
             surfaced,
             "{n}"
+        );
+        let native = zentiff::decode(
+            &data,
+            &zentiff::TiffDecodeConfig::default().with_max_memory(64 << 20),
+            &enough::Unstoppable,
+        )
+        .unwrap();
+        assert_eq!(
+            native
+                .info
+                .metadata_warnings()
+                .iter()
+                .any(|msg| msg.contains("ICC metadata omitted")),
+            !surfaced
         );
         if !surfaced {
             assert!(v.detail().unwrap().contains("per-value limit"));
@@ -2524,11 +2592,9 @@ fn skipped_table_inside_xmp_leaves_the_xmp_whole() {
     );
 }
 
-/// Review round 4, probe AB: an ASCII value's bytes after its NUL (which
-/// the decoder drops) cover the XMP value. The XMP keeps its bytes; the
-/// ASCII value's tail past it stays `Dropped`.
+/// EXIF keeps the entire ASCII field even when its tail aliases an XMP packet.
 #[test]
-fn ascii_nul_tail_over_xmp_leaves_the_xmp_whole() {
+fn exif_ascii_tail_and_overlapping_xmp_are_both_retained() {
     let mut w = W::new();
     let strip = w.put(&[1, 2, 3, 4]);
     let d = w.put(b"D\0");
@@ -2544,25 +2610,31 @@ fn ascii_nul_tail_over_xmp_leaves_the_xmp_whole() {
     let data = w.b;
     let inv = inventory(&data);
     inv.validate().unwrap();
-    let xr = u64::from(x)..u64::from(x + xlen);
-    let out = decode_summary(&data).unwrap().2[1].clone().unwrap();
-    assert!(contains(&out, b"PII-UNDER-A-NUL-TAIL"));
-    assert!(
-        leaves_over(&inv, xr.clone())
-            .iter()
-            .all(|p| p.disposition() == Disposition::Metadata(MetadataKind::Xmp)),
+    let [exif, xmp, _] = decode_summary(&data).unwrap().2;
+    let exif = exif.unwrap();
+    let xmp = xmp.unwrap();
+    let raw = zencodec::exif::ClassicTiff::parse(&exif).unwrap();
+    let description = raw.find_entry(raw.ifd0_offset, 270).unwrap();
+    assert_eq!(
+        description.value,
+        &data[d as usize..(x + xlen + 4) as usize]
+    );
+    assert_eq!(xmp, &data[x as usize..(x + xlen) as usize]);
+    let ascii = part(&inv, u64::from(d)..u64::from(x + xlen + 4));
+    assert_eq!(
+        ascii.disposition(),
+        Disposition::Metadata(MetadataKind::Exif),
         "{inv}"
     );
     assert!(
-        leaves_over(&inv, xr.end..xr.end + 4)
-            .iter()
-            .all(|p| p.disposition() == Disposition::Dropped),
+        ascii
+            .detail()
+            .is_some_and(|detail| detail.contains("overlaps field")),
         "{inv}"
     );
-    assert!(
-        leaves_over(&inv, u64::from(d)..u64::from(d) + 2)
-            .iter()
-            .all(|p| p.disposition() == Disposition::Metadata(MetadataKind::Exif)),
+    assert_eq!(
+        entry(&inv, ifd0, 700).disposition(),
+        Disposition::Metadata(MetadataKind::Xmp),
         "{inv}"
     );
 }

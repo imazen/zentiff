@@ -20,6 +20,9 @@ use crate::alloc_util::{AllocPref, vec_with_capacity, vec_zeroed};
 
 use crate::error::{Result, TiffError};
 
+#[path = "exif.rs"]
+mod exif;
+
 /// An enumeration over supported color types and their bit depths
 #[derive(Copy, PartialEq, Eq, Debug, Clone, Hash)]
 #[non_exhaustive]
@@ -111,10 +114,19 @@ impl TiffColorType {
     }
 }
 
+impl TiffInfo {
+    /// Warnings about embedded metadata that could not be read or retained.
+    pub fn metadata_warnings(&self) -> &[String] {
+        &self.metadata_warnings
+    }
+}
+
 /// TIFF image metadata from decoding.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct TiffInfo {
+    metadata_warnings: Vec<String>,
+
     /// Image width in pixels.
     pub width: u32,
     /// Image height in pixels.
@@ -412,10 +424,19 @@ fn read_u16_tag<R: std::io::Read + std::io::Seek>(
 fn read_bytes_tag<R: std::io::Read + std::io::Seek>(
     decoder: &mut tiff::decoder::Decoder<R>,
     tag: Tag,
+    name: &str,
+    warnings: &mut Vec<String>,
 ) -> Option<Vec<u8>> {
-    match decoder.get_tag_u8_vec(tag) {
-        Ok(v) if !v.is_empty() => Some(v),
-        _ => None,
+    match decoder
+        .find_tag(tag)
+        .and_then(|value| value.map(Value::into_u8_vec).transpose())
+    {
+        Ok(Some(v)) if !v.is_empty() => Some(v),
+        Ok(_) => None,
+        Err(error) => {
+            warnings.push(alloc::format!("TIFF {name} metadata omitted ({error})"));
+            None
+        }
     }
 }
 
@@ -487,329 +508,12 @@ fn summarize_pages<R: std::io::Read + std::io::Seek>(
     let _ = decoder.seek_to_image(0);
 }
 
-/// IFD0 descriptive (0th-IFD) tags re-folded into the re-extracted EXIF blob.
-///
-/// On encode, zentiff *decomposes* an EXIF blob: descriptive IFD0 tags (camera
-/// identity, dates, rights, free-text) are routed to the output TIFF's IFD0, the
-/// real EXIF tags to the EXIF sub-IFD (34665), and GPS to the GPS sub-IFD. To
-/// surface those IFD0 descriptive tags again in the re-extracted blob (so a
-/// round-trip is faithful), decode reads them back from IFD0 and merges them with
-/// the EXIF sub-IFD tags. Mirrors `encode::is_ifd0_descriptive_tag`.
-const IFD0_DESCRIPTIVE_TAGS: &[Tag] = &[
-    Tag::Unknown(0x010D), // DocumentName
-    Tag::ImageDescription,
-    Tag::Make,
-    Tag::Model,
-    Tag::Software,
-    Tag::DateTime,
-    Tag::Artist,
-    Tag::HostComputer,
-    Tag::Copyright,
-];
-
-/// Extract the EXIF metadata as a standalone TIFF byte blob.
-///
-/// TIFF stores EXIF as a pointer to a sub-IFD (Tag 34665) plus descriptive tags
-/// in IFD0. We gather both — the IFD0 descriptive tags and the EXIF sub-IFD's
-/// tags — and re-serialize them as a standalone TIFF blob downstream consumers
-/// (e.g., image-rs, kamadak-exif) can parse. Returns `None` if neither is present.
-fn read_exif_bytes<R: std::io::Read + std::io::Seek>(
-    decoder: &mut tiff::decoder::Decoder<R>,
-) -> Option<Vec<u8>> {
-    // IFD0 descriptive tags (read from the current/main directory).
-    let mut entries: Vec<(Tag, Value)> = Vec::new();
-    for &tag in IFD0_DESCRIPTIVE_TAGS {
-        if let Ok(Some(v)) = decoder.find_tag(tag) {
-            entries.push((tag, v));
-        }
-    }
-
-    // EXIF sub-IFD tags (follow the 34665 pointer, if present).
-    if let Ok(Some(ptr_val)) = decoder.find_tag(Tag::ExifDirectory)
-        && let Ok(ptr) = ptr_val.into_ifd_pointer()
-        && let Ok(dir) = decoder.read_directory(ptr)
-    {
-        let ifd_dec = decoder.read_directory_tags(&dir);
-        for (tag, value) in ifd_dec.tag_iter().filter_map(|r| r.ok()) {
-            entries.push((tag, value));
-        }
-    }
-
-    if entries.is_empty() {
-        return None;
-    }
-    // TIFF requires ascending tag order within an IFD.
-    entries.sort_by_key(|(tag, _)| tag.to_u16());
-    serialize_exif_ifd(decoder, entries)
-}
-
-/// Serialize a list of EXIF/TIFF tag entries into a standalone TIFF byte blob.
-///
-/// Format: TIFF header (8 bytes) + IFD entry count (2 bytes) + entries
-/// (12 bytes each) + next IFD offset (4 bytes) + data.
-fn serialize_exif_ifd<R: std::io::Read + std::io::Seek>(
-    decoder: &mut tiff::decoder::Decoder<R>,
-    entries: Vec<(Tag, Value)>,
-) -> Option<Vec<u8>> {
-    let byte_order = decoder.byte_order();
-    let is_le = matches!(byte_order, tiff::tags::ByteOrder::LittleEndian);
-
-    // Helper closures for writing endian-aware values
-    let write_u16 = |buf: &mut Vec<u8>, val: u16| {
-        if is_le {
-            buf.extend_from_slice(&val.to_le_bytes());
-        } else {
-            buf.extend_from_slice(&val.to_be_bytes());
-        }
-    };
-    let write_u32 = |buf: &mut Vec<u8>, val: u32| {
-        if is_le {
-            buf.extend_from_slice(&val.to_le_bytes());
-        } else {
-            buf.extend_from_slice(&val.to_be_bytes());
-        }
-    };
-
-    let mut buf = Vec::new();
-
-    // TIFF header
-    if is_le {
-        buf.extend_from_slice(b"II"); // Little-endian
-    } else {
-        buf.extend_from_slice(b"MM"); // Big-endian
-    }
-    write_u16(&mut buf, 42); // TIFF magic
-    write_u32(&mut buf, 8); // Offset to first IFD (immediately after header)
-
-    let entry_count = entries.len() as u16;
-    write_u16(&mut buf, entry_count);
-
-    // We'll write 12 bytes per entry, then 4 bytes for next-IFD (0).
-    // Data that doesn't fit in 4 bytes goes after the IFD.
-    let ifd_end = 8 + 2 + (entry_count as u32) * 12 + 4;
-    let mut overflow_data: Vec<u8> = Vec::new();
-
-    for (tag, value) in &entries {
-        let tag_id = tag.to_u16();
-        write_u16(&mut buf, tag_id);
-
-        // Encode the value, determining type and bytes
-        match value {
-            Value::Byte(v) => {
-                write_u16(&mut buf, 1); // BYTE
-                write_u32(&mut buf, 1); // count
-                let mut val_bytes = [0u8; 4];
-                val_bytes[0] = *v;
-                buf.extend_from_slice(&val_bytes);
-            }
-            Value::Short(v) => {
-                write_u16(&mut buf, 3); // SHORT
-                write_u32(&mut buf, 1);
-                let mut val_bytes = [0u8; 4];
-                if is_le {
-                    val_bytes[..2].copy_from_slice(&v.to_le_bytes());
-                } else {
-                    val_bytes[..2].copy_from_slice(&v.to_be_bytes());
-                }
-                buf.extend_from_slice(&val_bytes);
-            }
-            Value::Unsigned(v) => {
-                write_u16(&mut buf, 4); // LONG
-                write_u32(&mut buf, 1);
-                write_u32(&mut buf, *v);
-            }
-            Value::Signed(v) => {
-                write_u16(&mut buf, 9); // SLONG
-                write_u32(&mut buf, 1);
-                if is_le {
-                    buf.extend_from_slice(&v.to_le_bytes());
-                } else {
-                    buf.extend_from_slice(&v.to_be_bytes());
-                }
-            }
-            Value::Rational(n, d) => {
-                let offset = ifd_end + overflow_data.len() as u32;
-                write_u16(&mut buf, 5); // RATIONAL
-                write_u32(&mut buf, 1);
-                write_u32(&mut buf, offset);
-                if is_le {
-                    overflow_data.extend_from_slice(&n.to_le_bytes());
-                    overflow_data.extend_from_slice(&d.to_le_bytes());
-                } else {
-                    overflow_data.extend_from_slice(&n.to_be_bytes());
-                    overflow_data.extend_from_slice(&d.to_be_bytes());
-                }
-            }
-            Value::SRational(n, d) => {
-                let offset = ifd_end + overflow_data.len() as u32;
-                write_u16(&mut buf, 10); // SRATIONAL
-                write_u32(&mut buf, 1);
-                write_u32(&mut buf, offset);
-                if is_le {
-                    overflow_data.extend_from_slice(&n.to_le_bytes());
-                    overflow_data.extend_from_slice(&d.to_le_bytes());
-                } else {
-                    overflow_data.extend_from_slice(&n.to_be_bytes());
-                    overflow_data.extend_from_slice(&d.to_be_bytes());
-                }
-            }
-            Value::Ascii(s) => {
-                let bytes = s.as_bytes();
-                // ASCII includes null terminator
-                let count = bytes.len() as u32 + 1;
-                write_u16(&mut buf, 2); // ASCII
-                write_u32(&mut buf, count);
-                if count <= 4 {
-                    let mut val_bytes = [0u8; 4];
-                    val_bytes[..bytes.len()].copy_from_slice(bytes);
-                    buf.extend_from_slice(&val_bytes);
-                } else {
-                    let offset = ifd_end + overflow_data.len() as u32;
-                    write_u32(&mut buf, offset);
-                    overflow_data.extend_from_slice(bytes);
-                    overflow_data.push(0); // null terminator
-                }
-            }
-            Value::List(items) => {
-                // Determine homogeneous type from first element
-                if let Some(first) = items.first() {
-                    let count = items.len() as u32;
-                    match first {
-                        Value::Byte(_) => {
-                            write_u16(&mut buf, 1); // BYTE
-                            write_u32(&mut buf, count);
-                            if count <= 4 {
-                                let mut val_bytes = [0u8; 4];
-                                for (i, item) in items.iter().enumerate().take(4) {
-                                    if let Value::Byte(b) = item {
-                                        val_bytes[i] = *b;
-                                    }
-                                }
-                                buf.extend_from_slice(&val_bytes);
-                            } else {
-                                let offset = ifd_end + overflow_data.len() as u32;
-                                write_u32(&mut buf, offset);
-                                for item in items {
-                                    if let Value::Byte(b) = item {
-                                        overflow_data.push(*b);
-                                    }
-                                }
-                            }
-                        }
-                        Value::Short(_) => {
-                            write_u16(&mut buf, 3); // SHORT
-                            write_u32(&mut buf, count);
-                            if count <= 2 {
-                                let mut val_bytes = [0u8; 4];
-                                for (i, item) in items.iter().enumerate().take(2) {
-                                    if let Value::Short(v) = item {
-                                        let b = if is_le {
-                                            v.to_le_bytes()
-                                        } else {
-                                            v.to_be_bytes()
-                                        };
-                                        val_bytes[i * 2..i * 2 + 2].copy_from_slice(&b);
-                                    }
-                                }
-                                buf.extend_from_slice(&val_bytes);
-                            } else {
-                                let offset = ifd_end + overflow_data.len() as u32;
-                                write_u32(&mut buf, offset);
-                                for item in items {
-                                    if let Value::Short(v) = item {
-                                        if is_le {
-                                            overflow_data.extend_from_slice(&v.to_le_bytes());
-                                        } else {
-                                            overflow_data.extend_from_slice(&v.to_be_bytes());
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        Value::Rational(_, _) => {
-                            write_u16(&mut buf, 5); // RATIONAL
-                            write_u32(&mut buf, count);
-                            let offset = ifd_end + overflow_data.len() as u32;
-                            write_u32(&mut buf, offset);
-                            for item in items {
-                                if let Value::Rational(n, d) = item {
-                                    if is_le {
-                                        overflow_data.extend_from_slice(&n.to_le_bytes());
-                                        overflow_data.extend_from_slice(&d.to_le_bytes());
-                                    } else {
-                                        overflow_data.extend_from_slice(&n.to_be_bytes());
-                                        overflow_data.extend_from_slice(&d.to_be_bytes());
-                                    }
-                                }
-                            }
-                        }
-                        Value::Unsigned(_) => {
-                            write_u16(&mut buf, 4); // LONG
-                            write_u32(&mut buf, count);
-                            if count == 1 {
-                                if let Value::Unsigned(v) = items[0] {
-                                    write_u32(&mut buf, v);
-                                } else {
-                                    write_u32(&mut buf, 0);
-                                }
-                            } else {
-                                let offset = ifd_end + overflow_data.len() as u32;
-                                write_u32(&mut buf, offset);
-                                for item in items {
-                                    if let Value::Unsigned(v) = item {
-                                        if is_le {
-                                            overflow_data.extend_from_slice(&v.to_le_bytes());
-                                        } else {
-                                            overflow_data.extend_from_slice(&v.to_be_bytes());
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        // Fallback: skip unknown list element types
-                        _ => {
-                            write_u16(&mut buf, 7); // UNDEFINED
-                            write_u32(&mut buf, 0);
-                            write_u32(&mut buf, 0);
-                        }
-                    }
-                } else {
-                    // Empty list
-                    write_u16(&mut buf, 7); // UNDEFINED
-                    write_u32(&mut buf, 0);
-                    write_u32(&mut buf, 0);
-                }
-            }
-            // Skip types we don't need to serialize
-            _ => {
-                write_u16(&mut buf, 7); // UNDEFINED
-                write_u32(&mut buf, 0);
-                write_u32(&mut buf, 0);
-            }
-        }
-    }
-
-    // Next IFD offset = 0 (no more IFDs)
-    write_u32(&mut buf, 0);
-
-    // Append overflow data
-    buf.extend_from_slice(&overflow_data);
-
-    if buf.len() > 8 + 2 + 4 {
-        // Only return if we have actual content beyond the header
-        Some(buf)
-    } else {
-        None
-    }
-}
-
-/// Extract all metadata fields from a TIFF decoder into a `TiffInfo`.
-///
 /// Populates ICC, EXIF, XMP, IPTC, resolution, orientation, compression,
 /// photometric, samples-per-pixel, page count, and page name.
 fn extract_metadata<R: std::io::Read + std::io::Seek>(
     decoder: &mut tiff::decoder::Decoder<R>,
     info: &mut TiffInfo,
+    metadata_limit: usize,
 ) {
     // Tag constants not defined in the tiff crate
     const TAG_XMP: Tag = Tag::Unknown(700);
@@ -817,12 +521,13 @@ fn extract_metadata<R: std::io::Read + std::io::Seek>(
     const TAG_PAGE_NAME: Tag = Tag::Unknown(285);
 
     // Byte-array metadata
-    info.icc_profile = read_bytes_tag(decoder, Tag::IccProfile);
-    info.xmp = read_bytes_tag(decoder, TAG_XMP);
-    info.iptc = read_bytes_tag(decoder, TAG_IPTC);
+    let warnings = &mut info.metadata_warnings;
+    info.icc_profile = read_bytes_tag(decoder, Tag::IccProfile, "ICC", warnings);
+    info.xmp = read_bytes_tag(decoder, TAG_XMP, "XMP", warnings);
+    info.iptc = read_bytes_tag(decoder, TAG_IPTC, "IPTC", warnings);
 
     // EXIF sub-IFD
-    info.exif = read_exif_bytes(decoder);
+    info.exif = exif::read(decoder, metadata_limit, warnings);
 
     // Resolution
     info.resolution_unit = read_u16_tag(decoder, Tag::ResolutionUnit);
@@ -864,12 +569,14 @@ pub fn probe(data: &[u8]) -> Result<TiffInfo> {
     // layer. A caught panic maps to a `TiffError::Decode`.
     let guarded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<TiffInfo> {
         let cursor = std::io::Cursor::new(data);
+        let limits = derive_tiff_limits(&TiffDecodeConfig::default());
+        let metadata_limit = limits.ifd_value_size;
         // Probe has no caller config, so it runs under the DEFAULT decode
         // limits: image-tiff's IFD-value / intermediate-buffer caps must apply
         // to metadata reads on untrusted input too (zenextras#3).
         let mut decoder = tiff::decoder::Decoder::new(cursor)
             .map_err(|e| at!(TiffError::from_tiff(e)))?
-            .with_limits(derive_tiff_limits(&TiffDecodeConfig::default()));
+            .with_limits(limits);
         let (width, height) = decoder
             .dimensions()
             .map_err(|e| at!(TiffError::from_tiff(e)))?;
@@ -888,6 +595,7 @@ pub fn probe(data: &[u8]) -> Result<TiffInfo> {
             // Cannot determine float/signed without reading; probe defaults to false.
             is_float: false,
             is_signed: false,
+            metadata_warnings: Vec::new(),
             icc_profile: None,
             exif: None,
             xmp: None,
@@ -907,7 +615,7 @@ pub fn probe(data: &[u8]) -> Result<TiffInfo> {
             primary_pages: 0,
         };
 
-        extract_metadata(&mut decoder, &mut info);
+        extract_metadata(&mut decoder, &mut info, metadata_limit);
         summarize_pages(&mut decoder, &mut info, true);
 
         Ok(info)
@@ -971,6 +679,7 @@ pub(crate) fn decode_selected(
     // tracking work as before; `catch_unwind`'s outer `Err` means a panic was
     // caught and is mapped to a `TiffError::Decode`.
     let limits = derive_tiff_limits(config);
+    let metadata_limit = limits.ifd_value_size;
     let guarded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Decoded> {
         let cursor = SelectedIfd {
             inner: std::io::Cursor::new(data),
@@ -1014,6 +723,7 @@ pub(crate) fn decode_selected(
             color_type,
             is_float: false,
             is_signed: false,
+            metadata_warnings: Vec::new(),
             icc_profile: None,
             exif: None,
             xmp: None,
@@ -1033,7 +743,7 @@ pub(crate) fn decode_selected(
             primary_pages: 0,
         };
 
-        extract_metadata(&mut decoder, &mut info);
+        extract_metadata(&mut decoder, &mut info, metadata_limit);
         if first_ifd.is_none() {
             summarize_pages(&mut decoder, &mut info, false);
         }

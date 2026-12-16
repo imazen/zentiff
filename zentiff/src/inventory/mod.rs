@@ -14,7 +14,6 @@ use crate::tiff;
 use zenmeta::ifd::tags;
 use zenmeta::ifd::walk as tiff_walk;
 
-use alloc::borrow::Cow;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -178,7 +177,7 @@ enum Layout {
 ///   directory the last ExifIFD (34665) of IFD0 points at, whatever else
 ///   points there (decode.rs `read_exif_bytes`/`serialize_exif_ifd`); values
 ///   of some types are written back empty;
-/// - SubIFDs, GPS and Interop directories are never read;
+/// - SubIFDs are never read; GPS and Interop contribute to the EXIF blob;
 /// - out-of-line values over image-tiff's per-value limit fail to read and
 ///   are dropped.
 ///
@@ -192,13 +191,15 @@ struct TiffPolicy<'s> {
 
 impl Rules for TiffPolicy<'_> {
     fn follows(&self, w: &Walk<'_>, parent: &Ifd, kind: Kind, e: &Entry) -> bool {
-        // `read_exif_bytes`: find_tag(ExifDirectory) takes the last 34665 of
-        // IFD0; into_ifd_pointer accepts a single LONG, IFD or IFD8 value.
-        kind == Kind::Page(0)
-            && e.tag == EXIF_IFD
+        let is_link = matches!(
+            (kind, e.tag),
+            (Kind::Page(0), EXIF_IFD | GPS_IFD) | (Kind::Exif, INTEROP_IFD)
+        );
+        is_link
             && e.count == 1
-            && matches!(e.field_type, 4 | 13 | 18)
-            && w.find_entry(parent, EXIF_IFD)
+            && matches!(e.field_type, 4 | 13 | 16 | 18)
+            && w.single_uint(e).is_some_and(|offset| offset != 0)
+            && w.find_entry(parent, e.tag)
                 .is_some_and(|last| last.offset == e.offset)
     }
 
@@ -259,26 +260,7 @@ impl Rules for TiffPolicy<'_> {
                 )
             });
         }
-        // image-tiff truncates an out-of-line ASCII value at its first NUL,
-        // so the rest never reaches the re-serialized EXIF blob. An inline
-        // ASCII value keeps its inner NULs (only outer ones are trimmed).
-        if e.field_type != 2
-            || e.count <= w.layout.inline_cap()
-            || !matches!(
-                self.entry_fate(w, ifd, index).disposition,
-                Disposition::Metadata(_)
-            )
-        {
-            return None;
-        }
-        let nul = w.entry_bytes(e)?.iter().position(|&b| b == 0)?;
-        Some((
-            nul as u64 + 1,
-            Fate::because(
-                Disposition::Dropped,
-                "after the string's NUL, where image-tiff truncates it",
-            ),
-        ))
+        None
     }
 
     fn image_data(&self, w: &Walk<'_>, ifd: &Ifd) -> Fate {
@@ -784,22 +766,7 @@ impl TiffPolicy<'_> {
             },
             IPTC => Fate::because(Disposition::Dropped, "native TiffInfo::iptc only"),
             PAGE_NAME => Fate::because(Disposition::Dropped, "native TiffInfo::page_name only"),
-            EXIF_IFD => {
-                if !self.follows(w, ifd, Kind::Page(0), e) {
-                    Fate::because(
-                        Disposition::Dropped,
-                        "EXIF IFD pointer that into_ifd_pointer rejects, or not the last one",
-                    )
-                } else if self.surf.exif {
-                    Fate::because(Disposition::Structure, "EXIF IFD pointer, followed")
-                } else {
-                    Fate::because(
-                        Disposition::Dropped,
-                        "EXIF IFD pointer, followed; EXIF suppressed by DecodePolicy",
-                    )
-                }
-            }
-            GPS_IFD => Fate::because(Disposition::Skipped, "GPS IFD pointer, not followed"),
+            EXIF_IFD | GPS_IFD => self.exif_link(w, ifd, e, Kind::Page(0)),
             SUB_IFDS => Fate::because(Disposition::Skipped, "SubIFDs pointer, not followed"),
             JPEG_IF_OFFSET | JPEG_IF_LENGTH => {
                 Fate::because(Disposition::Skipped, "old-style JPEG stream, not decoded")
@@ -809,69 +776,36 @@ impl TiffPolicy<'_> {
         }
     }
 
-    /// The fate of a value `read_exif_bytes` hands to `serialize_exif_ifd`,
-    /// mirroring image-tiff's `Entry::val` and the serializer's type match.
+    fn exif_link(&self, w: &Walk<'_>, ifd: &Ifd, e: &Entry, kind: Kind) -> Fate {
+        if !self.follows(w, ifd, kind, e) {
+            return Fate::because(Disposition::Dropped, "invalid EXIF directory pointer");
+        }
+        if !self.surf.exif {
+            return Fate::because(Disposition::Dropped, "EXIF suppressed by DecodePolicy");
+        }
+        Fate::because(Disposition::Structure, "EXIF directory pointer, rebased")
+    }
+
+    /// The extracted EXIF tree carries the raw byte value and its field type.
     fn exif_value(&self, w: &Walk<'_>, e: &Entry) -> Fate {
-        let kept = match self.exif_kept(w, e) {
-            Ok(note) => note,
-            Err(why) => return Fate::because(Disposition::Dropped, why),
+        let Some(bytes) = w.entry_bytes(e) else {
+            return Fate::because(
+                Disposition::Dropped,
+                "EXIF value lies past the end of the file",
+            );
         };
+        if e.count > u64::from(u32::MAX)
+            || (bytes.len() as u64).saturating_add(26) > self.surf.ifd_value_size
+        {
+            return Fate::because(
+                Disposition::Dropped,
+                "EXIF value exceeds metadata size limit",
+            );
+        }
         if !self.surf.exif {
             return Fate::because(Disposition::Dropped, "suppressed by DecodePolicy");
         }
-        match kept {
-            Some(note) => Fate::because(Disposition::Metadata(MetadataKind::Exif), note),
-            None => Fate::new(Disposition::Metadata(MetadataKind::Exif)),
-        }
-    }
-
-    /// `Ok(note)` when the value reaches the EXIF blob, `Err(why)` when the
-    /// entry is dropped or written back empty.
-    fn exif_kept(
-        &self,
-        w: &Walk<'_>,
-        e: &Entry,
-    ) -> Result<Option<&'static str>, Cow<'static, str>> {
-        if e.count == 0 {
-            return Err("empty value; written back as an empty UNDEFINED entry".into());
-        }
-        let Some(bytes) = w.entry_bytes(e) else {
-            return Err(
-                "value lies past the end of the file; image-tiff errors and the entry is dropped"
-                    .into(),
-            );
-        };
-        if let Some(why) = self.over_limit(w, e) {
-            return Err(format!("{why}; the entry is dropped").into());
-        }
-        let inline = (bytes.len() as u64) <= w.layout.inline_cap();
-        match e.field_type {
-            1 if e.count > 1 && inline => Ok(Some("inline BYTE list, written back as LONG values")),
-            1 | 3 | 4 | 5 | 7 => Ok(None),
-            9 | 10 if e.count == 1 => Ok(None),
-            2 => {
-                let ok = if e.count == 1 {
-                    bytes.first() == Some(&0)
-                } else if inline {
-                    bytes.is_ascii() && bytes.last() == Some(&0)
-                } else {
-                    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-                    core::str::from_utf8(&bytes[..end]).is_ok()
-                };
-                if ok {
-                    Ok(None)
-                } else {
-                    Err(
-                        "ASCII value image-tiff rejects (not NUL-terminated ASCII / not UTF-8); entry dropped"
-                            .into(),
-                    )
-                }
-            }
-            9 | 10 => Err("SLONG/SRATIONAL list; written back as an empty UNDEFINED entry".into()),
-            _ => {
-                Err("value type not re-serialized; written back as an empty UNDEFINED entry".into())
-            }
-        }
+        Fate::new(Disposition::Metadata(MetadataKind::Exif))
     }
 
     /// The directory's fate when reached as `kind` (`followed`: whether the
@@ -901,18 +835,18 @@ impl TiffPolicy<'_> {
                 Disposition::Skipped,
                 "after a page image-tiff rejects; count_pages stops there",
             ),
-            Kind::Exif if followed && self.surf.exif => Fate::because(
+            Kind::Exif | Kind::Gps | Kind::Interop if followed && self.surf.exif => Fate::because(
                 Disposition::Structure,
                 "entries re-serialized as the EXIF blob",
             ),
-            Kind::Exif if followed => Fate::because(
+            Kind::Exif | Kind::Gps | Kind::Interop if followed => Fate::because(
                 Disposition::Dropped,
                 "parsed; EXIF suppressed by DecodePolicy",
             ),
-            Kind::Exif => Fate::because(Disposition::Skipped, "not read"),
+            Kind::Exif | Kind::Gps | Kind::Interop => {
+                Fate::because(Disposition::Skipped, "not read")
+            }
             Kind::Sub => Fate::because(Disposition::Skipped, "SubIFDs are not read"),
-            Kind::Gps => Fate::because(Disposition::Skipped, "GPS IFD is not read"),
-            Kind::Interop => Fate::because(Disposition::Skipped, "Interop IFD is not read"),
             Kind::MakerNote => Fate::because(Disposition::Skipped, "maker notes are not walked"),
         }
     }
@@ -975,23 +909,19 @@ impl TiffPolicy<'_> {
                 Err(why) => Fate::because(Disposition::Skipped, why),
                 Ok(false) => self.skipped(kind, e.tag, "page not decoded"),
             },
-            Kind::Exif => {
+            Kind::Exif if e.tag == INTEROP_IFD => self.exif_link(w, ifd, e, kind),
+            Kind::Exif | Kind::Gps | Kind::Interop => {
                 let fate = self.exif_value(w, e);
-                match (e.tag, fate.disposition) {
-                    (MAKER_NOTE, Disposition::Metadata(_)) => Fate::because(
-                        fate.disposition,
-                        "copied opaque into the EXIF blob; offsets inside it no longer resolve",
-                    ),
-                    (INTEROP_IFD, Disposition::Metadata(_)) => Fate::because(
-                        fate.disposition,
-                        "pointer copied into the EXIF blob, where it is stale; the Interop IFD is not read",
-                    ),
-                    _ => fate,
+                if e.tag == MAKER_NOTE
+                    && kind == Kind::Exif
+                    && matches!(fate.disposition, Disposition::Metadata(_))
+                {
+                    Fate::because(fate.disposition, "copied as opaque maker-note bytes")
+                } else {
+                    fate
                 }
             }
-            Kind::Sub | Kind::Gps | Kind::Interop | Kind::MakerNote => {
-                self.skipped(kind, e.tag, "not read")
-            }
+            Kind::Sub | Kind::MakerNote => self.skipped(kind, e.tag, "not read"),
         }
     }
 }

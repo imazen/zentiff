@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zentiff.txt 132 lines (supported surface) | zentiff.features.txt 47 added (features: all-codecs,collections,deflate,fax,inventory,jpeg,lzw,std,webp,zencodec,zenjpeg,zstd,zstd-safe-rust) | zentiff.internal.txt 19 lines (9 hidden + 42 excluded-feature)
+# files: zentiff.txt 133 lines (supported surface) | zentiff.features.txt 47 added (features: all-codecs,collections,deflate,fax,inventory,jpeg,lzw,std,webp,zencodec,zenjpeg,zstd,zstd-safe-rust) | zentiff.internal.txt 19 lines (9 hidden + 42 excluded-feature)
 
 ## summary
 #
@@ -14,7 +14,7 @@
 #   pub types (struct/enum/trait/alias)        13
 #   pub consts/statics                          7
 #   free functions                             10
-#   inherent methods                           11
+#   inherent methods                           12
 #   struct fields                              44
 #   enum variants                              26
 #   trait roster entries (type × trait)        64
@@ -22,10 +22,10 @@
 #   auto-trait exceptions                       6
 #
 # per-module pub lines:
-#   (root)                           86
+#   (root)                           87
 #   sweep                            27
 
-## items (113 lines)
+## items (114 lines)
 
 pub mod zentiff
 pub mod sweep
@@ -135,6 +135,7 @@ pub TiffInfo::width: u32
 pub TiffInfo::x_resolution: core::option::Option<(u32, u32)>
 pub TiffInfo::xmp: core::option::Option<alloc::vec::Vec<u8>>
 pub TiffInfo::y_resolution: core::option::Option<(u32, u32)>
+pub fn TiffInfo::metadata_warnings(&self) -> &[alloc::string::String]
 pub fn decode(&[u8], &TiffDecodeConfig, &dyn enough::Stop) -> core::result::Result<TiffDecodeOutput, whereat::at::At<TiffError>>
 pub fn encode(&zenpixels::pixel::view::PixelView<'_>, &TiffEncodeConfig, &dyn enough::Stop) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<TiffError>>
 pub fn encode_into(&zenpixels::pixel::view::PixelView<'_>, &TiffEncodeConfig, &dyn enough::Stop, &mut alloc::vec::Vec<u8>) -> core::result::Result<(), whereat::at::At<TiffError>>
