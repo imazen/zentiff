@@ -88,6 +88,10 @@ encode accept an `enough::Stop` for cooperative cancellation and return
 
 Zentiff always links Rust's standard library.
 
+`jpeg-legacy` handles compatible JPEG pages with WhiteIsZero, CMYK,
+separate sample planes, extra samples, or TIFF tags that disagree with the
+JPEG header.
+
 For the previous zune-jpeg output on all supported JPEG pages, disable
 default features and enable `deflate,fax,jpeg-legacy,lzw`. Add `lzma`
 and `lerc` if your inputs use those codecs.
