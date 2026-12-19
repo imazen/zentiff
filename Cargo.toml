@@ -5,7 +5,7 @@ edition = "2024"
 autotests = false
 autoexamples = false
 autobenches = false
-rust-version = "1.99"
+rust-version = "1.93"
 license = "AGPL-3.0-only OR LicenseRef-Imazen-Commercial"
 description = "TIFF decoding and encoding wrapper with zenpixels integration"
 categories = ["multimedia::images", "multimedia::encoding"]
@@ -20,7 +20,7 @@ include = [
     "!/fax/src/tiff.rs",
     "/zentiff/src/**",
     "/zentiff/README.crates.md",
-    "/zentiff/CHANGELOG.md",
+    "/CHANGELOG.md",
     "/zentiff/LICENSE",
     "/fax/LICENSE",
     "/LICENSE",
@@ -34,14 +34,14 @@ path = "zentiff/src/lib.rs"
 half = { version = "2.7.1", features = ["bytemuck"] }
 quick-error = "2.0.1"
 
-flate2 = { version = "1.1.10", optional = true }
+zenflate = { version = "0.6.1", default-features = false, features = ["std", "compress", "simd"], optional = true }
 weezl = { version = "0.2.1", optional = true }
-zstd = { version = "0.14.3", optional = true }
+zenzstd = { version = "0.2.4", optional = true }
 zrip-decode = { version = "0.8.11", features = ["paranoid"], optional = true }
 zune-jpeg = { version = "0.5.15", optional = true }
-lzma-rust2 = { version = "0.24.0", default-features = false, features = ["std", "xz"] }
-lerc-rs = { version = "0.7.0", default-features = false, features = ["std"] }
-image-webp = {version = "0.2.4", optional = true }
+lzma-rust2 = { version = "0.24.0", default-features = false, features = ["std", "xz"], optional = true }
+lerc-rs = { version = "0.7.0", default-features = false, features = ["std"], optional = true }
+zenwebp = { version = "0.5.0", default-features = false, features = ["std"], optional = true }
 
 thiserror = { version = "2.0.21", default-features = false }
 whereat = { version = "0.1.5", default-features = false }
@@ -61,6 +61,8 @@ bytemuck = { version = "1.25.2", default-features = false, features = ["extern_c
 # JPEG pages (Compression 7) through zenjpeg, byte-exact with libjpeg-turbo (islow IDCT,
 # fancy upsampling, its YCbCr->RGB tables).
 zenjpeg = { version = "0.9.1", default-features = false, optional = true }
+how-far = { version = "0.1.0", optional = true }
+imgref = { version = "1.12.3", optional = true }
 
 [dev-dependencies]
 codec-corpus = "1.1.0"
@@ -74,18 +76,18 @@ zencodec-io = "0.1.0"
 
 [features]
 default = ["std", "deflate", "lzw"]
-all-codecs = ["deflate", "fax", "jpeg", "lzw", "webp", "zstd", "zenjpeg"]
+all-codecs = ["deflate", "fax", "jpeg", "jpeg-legacy", "lzw", "webp", "zstd", "zenjpeg", "lzma", "lerc"]
 std = ["deflate", "fax", "jpeg", "lzw", "enough/std", "whereat/std"]
-deflate = ["dep:flate2"]
+deflate = ["dep:zenflate"]
 fax = []
-jpeg = ["dep:zune-jpeg"]
-# Decode 8- and 12-bit gray, RGB and YCbCr JPEG pages with zenjpeg instead of image-tiff's
-# zune-jpeg: matching libtiff with libjpeg-turbo (12-bit through zenjpeg's `extended-jpeg`,
-# which also brings arithmetic coding and lossless JPEG). Other JPEG pages keep using `jpeg`.
-zenjpeg = ["std", "dep:zenjpeg", "zenjpeg/extended-jpeg"]
+jpeg = ["dep:zenjpeg", "zenjpeg/extended-jpeg", "dep:how-far", "dep:imgref"]
+zenjpeg = ["std"]
+jpeg-legacy = ["dep:zune-jpeg"]
 lzw = ["dep:weezl"]
-webp = ["dep:image-webp"]
-zstd = ["dep:zstd"]
+lzma = ["dep:lzma-rust2"]
+lerc = ["dep:lerc-rs"]
+webp = ["dep:zenwebp"]
+zstd = ["dep:zenzstd"]
 zstd-safe-rust = ["dep:zrip-decode"]
 # `zencodec/std` is requested unconditionally here (not tied to zentiff's own
 # `std` feature) because zentiff always links `std` (see `extern crate std;` in

@@ -766,17 +766,21 @@ pub(crate) fn decode_selected(
             )));
         }
 
-        // JPEG pages zenjpeg handles decode there, already as RGB (or gray),
-        // byte-identical to libtiff with libjpeg-turbo.
-        #[cfg(feature = "zenjpeg")]
-        let jpeg =
-            crate::jpeg::decode_page(&mut decoder, data, width, height, config.alloc_pref, cancel)?;
-        #[cfg(not(feature = "zenjpeg"))]
-        let jpeg: Option<tiff::decoder::DecodingResult> = None;
+        // The JPEG decoder returns TIFF samples, with YCbCr pages already converted to RGB.
+        #[cfg(feature = "jpeg")]
+        let jpeg = crate::jpeg::decode_page(&mut decoder, data, &info, config.alloc_pref, cancel)?;
+        #[cfg(not(feature = "jpeg"))]
+        let jpeg: Option<(tiff::decoder::DecodingResult, usize)> = None;
+        #[cfg(all(feature = "jpeg", not(feature = "jpeg-legacy")))]
+        if info.compression == Some(7) && jpeg.is_none() {
+            return Err(at!(TiffError::UnsupportedFeature(
+                "JPEG-in-TIFF page requires the jpeg-legacy feature".into()
+            )));
+        }
         // YCbCr samples from image-tiff need converting; zenjpeg already returned RGB, so its
         // pages never read YCbCrCoefficients / ReferenceBlackWhite.
         let ycbcr = match color_type {
-            TiffColorType::YCbCr(bits) if jpeg.is_none() => {
+            TiffColorType::YCbCr(bits) if jpeg.as_ref().is_none_or(|(_, planes)| *planes > 1) => {
                 Some(YCbCrToRgb::from_tags(&mut decoder, bits)?)
             }
             _ => None,
@@ -797,8 +801,8 @@ pub(crate) fn decode_selected(
         #[cfg(not(feature = "fax"))]
         let fax = None;
 
-        let (result, num_planes) = match jpeg.or(fax) {
-            Some(result) => (result, 1),
+        let (result, num_planes) = match jpeg.or_else(|| fax.map(|result| (result, 1))) {
+            Some(result) => result,
             None => {
                 // Use read_image_to_buffer instead of read_image to support planar
                 // images. read_image() only reads the first plane for planar TIFFs

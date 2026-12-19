@@ -246,7 +246,7 @@ impl From<weezl::LzwError> for TiffError {
     }
 }
 
-#[cfg(feature = "jpeg")]
+#[cfg(feature = "jpeg-legacy")]
 impl From<zune_jpeg::errors::DecodeErrors> for TiffError {
     fn from(err: zune_jpeg::errors::DecodeErrors) -> Self {
         TiffError::FormatError(TiffFormatError::CompressedDataCorrupt(err.to_string()))

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="Zentiff">
+  <rect width="32" height="32" rx="6" fill="#173d39"/>
+  <path d="M10 8h15v15M7 11h15v15H7z" fill="none" stroke="#e0f3e7" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M10 22l4-5 3 3 2-2v5h-9z" fill="#79cdb3"/>
+  <circle cx="18" cy="15" r="1.5" fill="#e0f3e7"/>
+</svg>

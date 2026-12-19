@@ -19,10 +19,11 @@ mod entry_reader;
 pub mod ifd;
 mod image;
 mod jbig;
+#[cfg(feature = "lerc")]
 mod lerc_decode;
 mod logluv;
 mod next;
-#[cfg(feature = "jpeg")]
+#[cfg(feature = "jpeg-legacy")]
 mod ojpeg;
 #[cfg(feature = "deflate")]
 mod pixarlog;

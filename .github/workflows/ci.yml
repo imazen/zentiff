@@ -2,9 +2,9 @@ name: zentiff CI
 
 on:
   push:
-    branches: [main, zentiff-home]
+    tags: ['v*']
   pull_request:
-    branches: [main, zentiff-home]
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -26,6 +26,7 @@ jobs:
   # Native testing (5-platform matrix)
   # ==========================================================================
   test:
+    if: github.repository_owner == 'imazen'
     name: Test (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -72,12 +73,24 @@ jobs:
       - name: Verify FFmpeg oracle
         run: ffmpeg -version
 
+      - name: Check default codec dependencies
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: python3 .github/scripts/check-default-codecs.py
+
       - name: Test (default features)
         run: cargo test --locked
 
       - name: Verify TIFF alpha with libtiff and ImageMagick
         if: runner.os == 'Linux' && runner.arch == 'X64'
         run: ZENTIFF_ALPHA_ORACLE_DIR="$RUNNER_TEMP/zentiff-alpha" bash zentiff/tests/extra_samples_oracles.sh
+
+      - name: Test standalone CCITT feature
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: cargo test --locked --no-default-features --features fax --test fax
+
+      - name: Test standalone legacy JPEG feature
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: cargo test --locked --no-default-features --features jpeg-legacy --test jpeg_libjpeg_turbo
 
       - name: Test inventory disabled and sans-I/O with zencodec enabled
         run: cargo test -p zentiff --features zencodec --test inventory_feature --test shared_contracts --test sansio
@@ -92,6 +105,7 @@ jobs:
   # Cross-compiled 32-bit testing (i686 via QEMU)
   # ==========================================================================
   test-i686:
+    if: github.repository_owner == 'imazen'
     name: Test i686
     runs-on: ubuntu-24.04
     env:
@@ -165,6 +179,7 @@ jobs:
   # WASI builds with the default codecs disabled
   # ==========================================================================
   wasm:
+    if: github.repository_owner == 'imazen'
     name: WASM (wasm32-wasip1)
     runs-on: ubuntu-latest
     steps:
@@ -188,6 +203,7 @@ jobs:
   # Clippy
   # ==========================================================================
   clippy:
+    if: github.repository_owner == 'imazen'
     name: Clippy
     runs-on: ubuntu-latest
     steps:
@@ -208,6 +224,7 @@ jobs:
   # Format check
   # ==========================================================================
   fmt:
+    if: github.repository_owner == 'imazen'
     name: Format
     runs-on: ubuntu-latest
     steps:
@@ -227,21 +244,23 @@ jobs:
   # MSRV check
   # ==========================================================================
   msrv:
-    name: MSRV (1.99)
+    if: github.repository_owner == 'imazen'
+    name: MSRV (1.93)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
       - name: Install MSRV toolchain
-        run: rustup toolchain install 1.99.0 --no-self-update --profile minimal
+        run: rustup toolchain install 1.93.0 --no-self-update --profile minimal
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
       - name: Check MSRV
-        run: cargo +1.99.0 check --locked --all-features
+        run: cargo +1.93.0 check --locked --all-features
 
   tiff-inventory-oracle:
+    if: github.repository_owner == 'imazen'
     name: TIFF inventory independent reader
     runs-on: ubuntu-latest
     steps:
@@ -256,6 +275,7 @@ jobs:
         run: cargo test -p zentiff --features inventory --test backend inventory::exiftool_oracle_agrees -- --exact --nocapture
 
   fuzz-build:
+    if: github.repository_owner == 'imazen'
     name: Build fuzz targets
     runs-on: ubuntu-latest
     steps:
@@ -270,6 +290,7 @@ jobs:
           PATH="$RUNNER_TEMP/cargo-fuzz/bin:$PATH" cargo +nightly fuzz build --fuzz-dir zentiff/fuzz --all-features
 
   package:
+    if: github.repository_owner == 'imazen'
     name: Verify offline crate
     runs-on: ubuntu-latest
     steps:

@@ -125,9 +125,24 @@ impl<R: Read> EndianReader<R> {
 // # READERS
 //
 
-/// Type alias for the deflate Reader
+/// Read a zlib-compressed strip or tile.
 #[cfg(feature = "deflate")]
-pub type DeflateReader<R> = flate2::read::ZlibDecoder<R>;
+pub(crate) fn deflate_reader(reader: impl Read) -> impl Read {
+    zenflate::StreamDecompressor::zlib(
+        zenflate::BufReadSource(BufReader::new(reader)),
+        zenflate::DEFAULT_CAPACITY,
+    )
+}
+
+#[cfg(feature = "zstd")]
+pub(crate) fn decode_zstd(compressed: &[u8], limit: usize) -> crate::tiff::TiffResult<Vec<u8>> {
+    use crate::tiff::TiffError;
+
+    zenzstd::decompress(compressed, limit).map_err(|error| match error {
+        zenzstd::DecompressError::OutputSizeExceeded { .. } => TiffError::LimitsExceeded,
+        error => io::Error::new(io::ErrorKind::InvalidData, error).into(),
+    })
+}
 
 //
 // ## LZW Reader
@@ -996,15 +1011,33 @@ pub struct WebPReader {
 
 #[cfg(feature = "webp")]
 impl WebPReader {
-    pub fn new<R: Read + Seek>(
+    pub fn new<R: Read>(
         reader: R,
         compressed_length: u64,
         samples: u16,
         limits: &super::Limits,
     ) -> crate::tiff::TiffResult<Self> {
+        use crate::tiff::TiffError;
+
+        let len = usize::try_from(compressed_length)?;
+        if len > limits.intermediate_buffer_size {
+            return Err(TiffError::LimitsExceeded);
+        }
+        let mut compressed = Vec::new();
+        compressed
+            .try_reserve_exact(len)
+            .map_err(|_| TiffError::LimitsExceeded)?;
+        reader
+            .take(compressed_length)
+            .read_to_end(&mut compressed)?;
         let mut decoder =
-            image_webp::WebPDecoder::new(io::BufReader::new(reader.take(compressed_length)))
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            zenwebp::WebPDecoder::new(&compressed).map_err(|e| match e.error() {
+                // Header-time parameter errors report the decoder's container limits.
+                zenwebp::DecodeError::InvalidParameter(_) => TiffError::LimitsExceeded,
+                _ => Self::decode_error(e),
+            })?;
+        decoder
+            .set_limits(zenwebp::Limits::none().max_memory(limits.intermediate_buffer_size as u64));
 
         if !(samples == 4 || (samples == 3 && !decoder.has_alpha())) {
             return Err(io::Error::new(
@@ -1036,18 +1069,12 @@ impl WebPReader {
             return Err(crate::tiff::TiffError::LimitsExceeded);
         }
 
-        // Defensive contract check: WebPDecoder::read_image rejects buffers whose
-        // length does not match `output_buffer_size()`. We assert our computed
-        // value matches before calling so any future API drift surfaces here
-        // rather than as a silent decode failure.
         debug_assert_eq!(decoder.output_buffer_size(), Some(decoded_bytes));
 
         if samples as usize == decoded_bpp {
             // Fast path: requested layout matches what WebP decodes into.
             let mut data = vec![0u8; output_bytes];
-            decoder
-                .read_image(&mut data)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            decoder.read_image(&mut data).map_err(Self::decode_error)?;
             return Ok(Self {
                 inner: Cursor::new(data),
             });
@@ -1059,9 +1086,7 @@ impl WebPReader {
         debug_assert_eq!(samples, 4);
         debug_assert_eq!(decoded_bpp, 3);
         let mut decoded = vec![0u8; decoded_bytes];
-        decoder
-            .read_image(&mut decoded)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        decoder.read_image(&mut decoded).map_err(Self::decode_error)?;
 
         let mut data = vec![0u8; output_bytes];
         for i in 0..pixels {
@@ -1074,6 +1099,16 @@ impl WebPReader {
         Ok(Self {
             inner: Cursor::new(data),
         })
+    }
+
+    fn decode_error(error: whereat::At<zenwebp::DecodeError>) -> crate::tiff::TiffError {
+        use crate::tiff::TiffError;
+        match error.error() {
+            zenwebp::DecodeError::ImageTooLarge | zenwebp::DecodeError::MemoryLimitExceeded => {
+                TiffError::LimitsExceeded
+            }
+            _ => io::Error::new(io::ErrorKind::InvalidData, error).into(),
+        }
     }
 }
 

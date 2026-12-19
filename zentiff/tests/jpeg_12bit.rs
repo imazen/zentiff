@@ -10,7 +10,7 @@
 //! decode sample-identical once libtiff's own dropped sample is set aside (it never writes the
 //! last sample of a row with an odd sample count). The other two are 12-bit gray streams whose
 //! IDCT overshoots far past 4095, where libjpeg-turbo wraps the value to 0 and zenjpeg clamps.
-#![cfg(feature = "zenjpeg")]
+#![cfg(feature = "jpeg")]
 
 use enough::Unstoppable;
 use zentiff::{TiffDecodeConfig, decode};

@@ -573,6 +573,7 @@ fn thunderscan() {
 }
 
 /// One xz stream with libtiff's filter chain: Delta at the sample size, then LZMA2, no check.
+#[cfg(feature = "lzma")]
 fn xz(data: &[u8], delta: u32) -> Vec<u8> {
     use std::io::Write;
     let mut options = lzma_rust2::XzOptions::with_preset(6);
@@ -585,6 +586,7 @@ fn xz(data: &[u8], delta: u32) -> Vec<u8> {
 
 /// LZMA (34925) strips and tiles, 8- and 16-bit, with and without the horizontal predictor.
 #[test]
+#[cfg(feature = "lzma")]
 fn lzma() {
     let (width, height) = (29usize, 11usize);
     let gray16: Vec<u16> = (0..width * height)
@@ -632,6 +634,7 @@ fn lzma() {
 
 /// One LERC blob holding `depth` interleaved samples per pixel in each of `bands` bands, with
 /// one validity mask per band (None: all valid).
+#[cfg(all(feature = "deflate", feature = "lerc"))]
 fn lerc_blob<T: lerc::Sample>(
     width: usize,
     height: usize,
@@ -663,7 +666,7 @@ fn lerc_blob<T: lerc::Sample>(
 /// NaN; float data stored one band per sample; 8-bit unassociated alpha carried as the mask.
 /// Checked against libtiff 4.7.2 on the parity matrix (`parity/`).
 #[test]
-#[cfg(feature = "deflate")]
+#[cfg(all(feature = "deflate", feature = "lerc"))]
 fn lerc() {
     let (width, height) = (29usize, 11usize);
 
@@ -804,7 +807,7 @@ fn lerc() {
 }
 
 /// A baseline JPEG split the way old-style JPEG TIFFs store it.
-#[cfg(feature = "jpeg")]
+#[cfg(feature = "jpeg-legacy")]
 struct JpegParts {
     /// The whole stream.
     stream: Vec<u8>,
@@ -818,7 +821,7 @@ struct JpegParts {
     intervals: Vec<Vec<u8>>,
 }
 
-#[cfg(feature = "jpeg")]
+#[cfg(feature = "jpeg-legacy")]
 fn jpeg_parts(stream: Vec<u8>) -> JpegParts {
     let (mut q, mut huffman) = (Vec::new(), Vec::new());
     let mut pos = 2;
@@ -872,7 +875,7 @@ fn jpeg_parts(stream: Vec<u8>) -> JpegParts {
 }
 
 /// zune-jpeg's decode of a JPEG stream, in the stream's own color space.
-#[cfg(feature = "jpeg")]
+#[cfg(feature = "jpeg-legacy")]
 fn zune_decode(stream: &[u8]) -> Vec<u8> {
     use zune_jpeg::zune_core;
     let mut decoder =
@@ -892,7 +895,7 @@ fn zune_decode(stream: &[u8]) -> Vec<u8> {
 /// decode as zune-jpeg decodes the original stream (libtiff 4.7.2 agrees on the luma of its
 /// five old-style JPEG test files to within 1).
 #[test]
-#[cfg(feature = "jpeg")]
+#[cfg(feature = "jpeg-legacy")]
 fn old_style_jpeg() {
     let (width, height) = (40usize, 32usize);
     let pixel =

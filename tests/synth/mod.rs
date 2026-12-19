@@ -206,10 +206,7 @@ pub fn float_predict_row(row: &[u8], bytes_per_value: usize, samples: usize) -> 
 
 #[cfg(feature = "deflate")]
 pub fn deflate(data: &[u8]) -> Vec<u8> {
-    use std::io::Write;
-    let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    enc.write_all(data).unwrap();
-    enc.finish().unwrap()
+    zenflate::zlib_compress(data, zenflate::CompressionLevel::libdeflate(6)).unwrap()
 }
 
 /// TIFF LZW (MSB-first, early change) using only literal codes, with a Clear code every 250

@@ -19,7 +19,7 @@ mod error;
 mod fax;
 #[cfg(feature = "inventory")]
 mod inventory;
-#[cfg(feature = "zenjpeg")]
+#[cfg(feature = "jpeg")]
 mod jpeg;
 
 /// Sweep-plan construction over the encoder knob space (variant-

@@ -106,7 +106,7 @@ pub(crate) fn decode(
         return Err(TiffError::LimitsExceeded);
     }
     let mut raw = Vec::with_capacity(token_bytes);
-    flate2::read::ZlibDecoder::new(compressed)
+    super::stream::deflate_reader(compressed)
         .take(token_bytes as u64)
         .read_to_end(&mut raw)
         .map_err(|e| corrupt(&e.to_string()))?;

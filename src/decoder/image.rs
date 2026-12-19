@@ -95,12 +95,13 @@ pub(crate) struct Image {
     /// `T4Options` (292) for Group 3 compression, 0 when absent.
     pub t4_options: u32,
     /// `LercParameters` (50674) for LERC compression: version, additional compression.
+    #[cfg(feature = "lerc")]
     pub lerc_params: Vec<u32>,
     /// The old-style JPEG tags (Compression 6).
-    #[cfg(feature = "jpeg")]
+    #[cfg(feature = "jpeg-legacy")]
     pub ojpeg: Option<super::ojpeg::Tags>,
     /// The old-style JPEG header, read with the first chunk decoded.
-    #[cfg(feature = "jpeg")]
+    #[cfg(feature = "jpeg-legacy")]
     pub ojpeg_header: std::sync::OnceLock<Arc<super::ojpeg::Header>>,
     /// The color map (palette) for `PhotometricInterpretation::RGBPalette`.
     /// Contains `3 * 2^BitsPerSample` u16 entries: R values, then G values, then B values.
@@ -377,6 +378,7 @@ impl Image {
             .transpose()?
             .unwrap_or(1);
 
+        #[cfg(feature = "lerc")]
         let lerc_params = if compression_method.to_u16() == 34887 {
             tag_reader
                 .find_tag(Tag::Unknown(50674))?
@@ -389,7 +391,7 @@ impl Image {
 
         // The old-style JPEG tags (512-521) are read through their numbers because `Tag` has no
         // named variants for them.
-        #[cfg(feature = "jpeg")]
+        #[cfg(feature = "jpeg-legacy")]
         let ojpeg = if compression_method == CompressionMethod::JPEG {
             let mut offsets = |tag| -> TiffResult<Vec<u64>> {
                 Ok(tag_reader
@@ -596,10 +598,11 @@ impl Image {
             chroma_subsampling,
             fill_order,
             t4_options,
+            #[cfg(feature = "lerc")]
             lerc_params,
-            #[cfg(feature = "jpeg")]
+            #[cfg(feature = "jpeg-legacy")]
             ojpeg,
-            #[cfg(feature = "jpeg")]
+            #[cfg(feature = "jpeg-legacy")]
             ojpeg_header: std::sync::OnceLock::new(),
             color_map,
             decompression_to_host_endian: matches!(
@@ -799,14 +802,20 @@ impl Image {
         compression_method: CompressionMethod,
         compressed_length: u64,
         // FIXME: these should be `expect` attributes or we choose another way of passing them.
-        #[cfg_attr(not(feature = "jpeg"), allow(unused_variables))] jpeg_tables: Option<&[u8]>,
+        #[allow(unused_variables)] jpeg_tables: Option<&[u8]>,
         dimensions: (u32, u32),
         samples: u16,
         #[cfg_attr(not(feature = "fax"), allow(unused_variables))] fill_order: u16,
         #[cfg_attr(not(feature = "fax"), allow(unused_variables))] t4_options: u32,
         bits_per_sample: u8,
         #[cfg_attr(
-            not(any(feature = "webp", feature = "fax", feature = "jpeg")),
+            not(any(
+                feature = "webp",
+                feature = "fax",
+                feature = "jpeg-legacy",
+                feature = "lzma",
+                feature = "zstd"
+            )),
             allow(unused_variables)
         )]
         limits: &super::Limits,
@@ -841,15 +850,29 @@ impl Image {
                 usize::try_from(compressed_length)?,
             )),
             #[cfg(feature = "zstd")]
-            CompressionMethod::ZSTD => Box::new(zstd::Decoder::new(reader)?),
+            CompressionMethod::ZSTD => {
+                let mut compressed = Vec::new();
+                compressed
+                    .try_reserve_exact(usize::try_from(compressed_length)?)
+                    .map_err(|_| TiffError::LimitsExceeded)?;
+                reader
+                    .take(compressed_length)
+                    .read_to_end(&mut compressed)?;
+                Box::new(Cursor::new(super::stream::decode_zstd(
+                    &compressed,
+                    limits.intermediate_buffer_size,
+                )?))
+            }
             #[cfg(all(not(feature = "zstd"), feature = "zstd-safe-rust"))]
-            CompressionMethod::ZSTD => Box::new(zrip_decode::streaming::FrameDecoder::new(reader)),
+            CompressionMethod::ZSTD => Box::new(zrip_decode::streaming::FrameDecoder::new(
+                reader.take(compressed_length),
+            )),
             CompressionMethod::PackBits => Box::new(PackBitsReader::new(reader, compressed_length)),
             #[cfg(feature = "deflate")]
-            CompressionMethod::Deflate | CompressionMethod::OldDeflate => {
-                Box::new(super::stream::DeflateReader::new(reader))
-            }
-            #[cfg(feature = "jpeg")]
+            CompressionMethod::Deflate | CompressionMethod::OldDeflate => Box::new(
+                super::stream::deflate_reader(reader.take(compressed_length)),
+            ),
+            #[cfg(feature = "jpeg-legacy")]
             CompressionMethod::ModernJPEG => {
                 if jpeg_tables.is_some() && compressed_length < 2 {
                     return Err(TiffError::FormatError(
@@ -953,6 +976,7 @@ impl Image {
             // LZMA: libtiff writes one xz stream per strip/tile (lzma_stream_encoder with Delta
             // and LZMA2 filters, no integrity check). The dictionary is bounded by the
             // intermediate buffer limit.
+            #[cfg(feature = "lzma")]
             method if method.to_u16() == 34925 => {
                 let mem_limit_kb =
                     u32::try_from(limits.intermediate_buffer_size / 1024).unwrap_or(u32::MAX);
@@ -1217,12 +1241,12 @@ impl Image {
                 CompressionMethod::JPEG,
             ))
         };
-        #[cfg(not(feature = "jpeg"))]
+        #[cfg(not(feature = "jpeg-legacy"))]
         {
             let _ = (reader, chunk_index, compressed_bytes, rows, limit);
             Err(unsupported())
         }
-        #[cfg(feature = "jpeg")]
+        #[cfg(feature = "jpeg-legacy")]
         {
             let tags = self.ojpeg.as_ref().ok_or_else(unsupported)?;
             // libtiff reads planar old-style JPEG as one scan per plane; not taken yet.
@@ -1295,6 +1319,7 @@ impl Image {
             limits,
         } = reader;
 
+        #[cfg_attr(not(any(feature = "lerc", feature = "deflate")), allow(unused_mut))]
         let mut decompressed_byte_order = if self.decompression_to_host_endian {
             ByteOrder::native()
         } else {
@@ -1476,27 +1501,34 @@ impl Image {
                 .ok_or(TiffError::LimitsExceeded)?;
             Box::new(io::repeat(0).take(len as u64))
         } else if compression_method.to_u16() == 34887 {
-            // `compressed_bytes` was bounded by `intermediate_buffer_size` above.
-            let mut compressed = Vec::with_capacity(usize::try_from(*compressed_bytes)?);
-            reader
-                .inner()
-                .take(*compressed_bytes)
-                .read_to_end(&mut compressed)?;
-            let alpha_last = self.planar_config == PlanarConfiguration::Chunky
-                && self.extra_samples.last() == Some(&ExtraSamples::UnassociatedAlpha);
-            let chunk = super::lerc_decode::LercChunk {
-                params: &self.lerc_params,
-                sample_format: self.sample_format,
-                bits_per_sample: self.bits_per_sample,
-                samples: layout.tiff_samples,
-                alpha_last,
-                width: chunk_dims.0,
-                height: stored_rows,
-                limit: limits.intermediate_buffer_size,
-            };
-            // LERC decodes to samples in memory.
-            decompressed_byte_order = ByteOrder::native();
-            Box::new(Cursor::new(super::lerc_decode::decode(compressed, &chunk)?))
+            #[cfg(not(feature = "lerc"))]
+            return Err(TiffError::UnsupportedError(
+                TiffUnsupportedError::UnsupportedCompressionMethod(compression_method),
+            ));
+            #[cfg(feature = "lerc")]
+            {
+                // `compressed_bytes` was bounded by `intermediate_buffer_size` above.
+                let mut compressed = Vec::with_capacity(usize::try_from(*compressed_bytes)?);
+                reader
+                    .inner()
+                    .take(*compressed_bytes)
+                    .read_to_end(&mut compressed)?;
+                let alpha_last = self.planar_config == PlanarConfiguration::Chunky
+                    && self.extra_samples.last() == Some(&ExtraSamples::UnassociatedAlpha);
+                let chunk = super::lerc_decode::LercChunk {
+                    params: &self.lerc_params,
+                    sample_format: self.sample_format,
+                    bits_per_sample: self.bits_per_sample,
+                    samples: layout.tiff_samples,
+                    alpha_last,
+                    width: chunk_dims.0,
+                    height: stored_rows,
+                    limit: limits.intermediate_buffer_size,
+                };
+                // LERC decodes to samples in memory.
+                decompressed_byte_order = ByteOrder::native();
+                Box::new(Cursor::new(super::lerc_decode::decode(compressed, &chunk)?))
+            }
         } else if compression_method.to_u16() == 34661 {
             // `compressed_bytes` was bounded by `intermediate_buffer_size` above.
             let mut compressed = Vec::with_capacity(usize::try_from(*compressed_bytes)?);
@@ -1871,7 +1903,7 @@ impl Image {
 
 /// Decodes a JPEG stream without color conversion: samples come out in the stream's own color
 /// space, upsampled to full resolution.
-#[cfg(feature = "jpeg")]
+#[cfg(feature = "jpeg-legacy")]
 fn decode_jpeg(jpeg_data: Vec<u8>) -> TiffResult<Vec<u8>> {
     use zune_jpeg::zune_core;
     let mut decoder = zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(jpeg_data));
