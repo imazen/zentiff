@@ -288,23 +288,42 @@ impl zencodec::encode::EncoderConfig for TiffEncoderCodecConfig {
     ///
     /// TIFF encode is single-threaded: it buffers the full input image, emits an
     /// output buffer (~input bytes for uncompressed; smaller for deflate/lzw/
-    /// packbits), plus a small (~1 MB) per-strip predictor/compress scratch. Peak
-    /// is therefore roughly `input + output + scratch`. The throughput constant is
-    /// a rough structural guess, not a measured model.
+    /// packbits), plus a small (~1 MB) per-strip predictor/compress scratch.
+    /// When LZW compression is selected, the underlying LZW stream encoder
+    /// allocates an additional 16 MiB output scratch buffer per strip (one live
+    /// at a time). Peak is therefore roughly `input + output + scratch` plus
+    /// `LZW_STREAM_SCRATCH` for LZW. The throughput constant is a rough
+    /// structural guess, not a measured model.
     fn estimate_encode_resources(
         &self,
         image: &zencodec::estimate::ImageCharacteristics,
         compute: &zencodec::estimate::ComputeEnvironment,
     ) -> zencodec::estimate::ResourceEstimate {
         use zencodec::estimate::{ResourceEstimate, ThreadingInformation};
+
+        // The LZW writer opens a weezl stream with a 16 MiB output scratch
+        // buffer for each strip. One such buffer lives at a time.
+        const LZW_STREAM_SCRATCH: u64 = 16 << 20;
+
         let input = image.uncompressed_frame_bytes();
         let scratch = 1u64 << 20;
         // input + ~output + scratch
-        let typ = input.saturating_add(input).saturating_add(scratch);
+        let base = input.saturating_add(input).saturating_add(scratch);
+        let compression = self
+            .resolved_config(image, |_| {})
+            .map(|cfg| cfg.compression)
+            .unwrap_or(self.inner.compression);
+        let lzw_scratch = if compression == crate::Compression::Lzw {
+            LZW_STREAM_SCRATCH
+        } else {
+            0
+        };
+        let typ = base.saturating_add(lzw_scratch);
+        let peak_max = base.saturating_mul(2).saturating_add(lzw_scratch);
         // ~200 Mpix/s rough (uncalibrated, structural)
         let time_ms = (image.pixels() as f64 / 200_000.0) as f32;
         ResourceEstimate::new(typ, time_ms as u64)
-            .with_peak_memory_bytes_max(typ.saturating_mul(2))
+            .with_peak_memory_bytes_max(peak_max)
             .with_threading(ThreadingInformation::SERIAL)
             .at_cores(compute.cores())
     }
@@ -1444,5 +1463,70 @@ mod tests {
         assert!(info.source_color.icc_profile.is_none());
         assert!(info.embedded_metadata.exif.is_none());
         assert!(info.embedded_metadata.xmp.is_none());
+    }
+
+    #[test]
+    fn estimate_encode_lzw_includes_stream_scratch() {
+        use crate::Compression;
+        use zencodec::estimate::{ComputeEnvironment, ImageCharacteristics};
+
+        let image = ImageCharacteristics::new(1024, 768, PixelFormat::RGBA8_SRGB);
+        let compute = ComputeEnvironment::conservative();
+
+        let uncompressed = TiffEncoderCodecConfig::from_config(
+            TiffEncodeConfig::new().with_compression(Compression::Uncompressed),
+        )
+        .estimate_encode_resources(&image, &compute);
+        let lzw = TiffEncoderCodecConfig::from_config(
+            TiffEncodeConfig::new().with_compression(Compression::Lzw),
+        )
+        .estimate_encode_resources(&image, &compute);
+        let packbits = TiffEncoderCodecConfig::from_config(
+            TiffEncodeConfig::new().with_compression(Compression::PackBits),
+        )
+        .estimate_encode_resources(&image, &compute);
+
+        const LZW_STREAM_SCRATCH: u64 = 16 << 20;
+        assert!(
+            lzw.peak_memory_bytes_est().unwrap()
+                >= uncompressed.peak_memory_bytes_est().unwrap() + LZW_STREAM_SCRATCH
+        );
+        assert!(
+            lzw.peak_memory_bytes_max().unwrap()
+                >= uncompressed.peak_memory_bytes_max().unwrap() + LZW_STREAM_SCRATCH
+        );
+        assert_eq!(
+            packbits.peak_memory_bytes_est(),
+            uncompressed.peak_memory_bytes_est()
+        );
+        assert_eq!(
+            packbits.peak_memory_bytes_max(),
+            uncompressed.peak_memory_bytes_max()
+        );
+
+        // Also verify effort-selected LZW vs Uncompressed resolves the same scratch.
+        let effort_uncompressed = TiffEncoderCodecConfig::new()
+            .try_with_effort(Effort::codec_specific(0))
+            .unwrap()
+            .estimate_encode_resources(&image, &compute);
+        assert_eq!(
+            effort_uncompressed.peak_memory_bytes_est(),
+            uncompressed.peak_memory_bytes_est()
+        );
+        #[cfg(feature = "lzw")]
+        {
+            let effort_lzw = TiffEncoderCodecConfig::new()
+                .try_with_effort(Effort::codec_specific(2))
+                .unwrap()
+                .estimate_encode_resources(&image, &compute);
+            assert!(
+                effort_lzw.peak_memory_bytes_est().unwrap()
+                    >= effort_uncompressed.peak_memory_bytes_est().unwrap() + LZW_STREAM_SCRATCH
+            );
+            assert!(
+                effort_lzw.peak_memory_bytes_max().unwrap()
+                    >= effort_uncompressed.peak_memory_bytes_max().unwrap() + LZW_STREAM_SCRATCH
+            );
+        }
     }
 }
