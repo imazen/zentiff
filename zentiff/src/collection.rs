@@ -503,6 +503,7 @@ fn write_pages<K: tiff::encoder::TiffKind>(
             .get::<zencodec::Metadata>()
             .cloned()
             .unwrap_or_default();
+        // Source metadata can predate a rotation baked into this page.
         metadata.orientation = facts.orientation.unwrap_or_default();
         encoder = page.with_pixels(|view| {
             let mut encoder = encoder.with_predictor(config.effective_predictor(view.format()));
@@ -516,9 +517,9 @@ fn write_pages<K: tiff::encoder::TiffKind>(
             let meta = crate::codec::lower_metadata(
                 Some(&metadata),
                 &zencodec::encode::EncodePolicy::none(),
-                format,
+                &view,
             )?;
-            let data = view.to_contiguous_bytes()?;
+            let data = crate::encode::encode_bytes(&view, stop)?;
             stop.check().map_err(at_stop)?;
             crate::encode::write_image_with_meta(
                 &mut encoder,

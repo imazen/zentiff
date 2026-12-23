@@ -119,6 +119,13 @@ impl TiffColorType {
 }
 
 impl TiffInfo {
+    pub(crate) fn pending_orientation(&self) -> zenpixels::Orientation {
+        self.orientation
+            .and_then(|n| u8::try_from(n).ok())
+            .and_then(zenpixels::Orientation::from_exif)
+            .unwrap_or_default()
+    }
+
     /// Values of the TIFF ExtraSamples tag in stored channel order.
     pub fn extra_samples(&self) -> &[u16] {
         &self.extra_samples
@@ -934,7 +941,10 @@ pub(crate) fn decode_selected(
         pixels.assume_claims(pixels.attached_claims().with_depth(depth));
     }
     cancel.check().map_err(|e| at!(TiffError::from(e)))?;
-    Ok(TiffDecodeOutput { pixels, info })
+    Ok(TiffDecodeOutput {
+        pixels: pixels.with_orientation(info.pending_orientation()),
+        info,
+    })
 }
 
 // Substitute only the first-IFD header field. All data and TIFF-relative

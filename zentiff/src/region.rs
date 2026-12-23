@@ -197,7 +197,7 @@ fn decode_region_inner(
         .check()
         .map_err(|error| at!(TiffError::from(error)))?;
     ImageOutput::packed(
-        pixels,
+        pixels.with_orientation(orientation),
         Vec::new(),
         ImageInterpretation::packed(geometry, orientation),
     )

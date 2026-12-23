@@ -460,3 +460,201 @@ fn wide_estimates_and_output_limits_use_real_sample_widths() {
             .is_err()
     );
 }
+
+fn uncompressed() -> TiffEncodeConfig {
+    TiffEncodeConfig::new().with_compression(Compression::Uncompressed)
+}
+
+#[test]
+fn opaque_alpha_is_canonical_on_export() {
+    for sample in TYPES {
+        for (order, color) in [
+            (ChannelOrder::GrayAlpha, ColorSpace::GRAY_SRGB),
+            (ChannelOrder::Rgba, ColorSpace::SRGB),
+            (
+                ChannelOrder::Cmyka,
+                ColorSpace::cmyk(false, AlphaMode::None, None),
+            ),
+        ] {
+            let layout = SampleLayout::new(sample, order);
+            let format = PixelFormat::new(layout, color.with_alpha(AlphaMode::Opaque)).unwrap();
+            let mut bytes = vec![12; 2 * layout.bytes_per_pixel()];
+            for px in bytes.chunks_exact_mut(layout.bytes_per_pixel()) {
+                px[layout.bytes_per_pixel() - sample.byte_size()..].fill(0);
+            }
+            let pixels = PixelBuf::from_bytes(bytes.clone(), 2, 1, format).unwrap();
+            let expected = pixels.clone().into_opaque_filled().unwrap();
+            let data = encode(&pixels.as_view(), &uncompressed(), &Unstoppable).unwrap();
+            let decoded = decode(&data, &native(), &Unstoppable).unwrap();
+            assert_eq!(decoded.info.extra_samples(), [2]);
+            assert_eq!(
+                decoded.pixels.as_view().row(0),
+                expected.as_view().row(0),
+                "{layout:?}"
+            );
+            assert_eq!(pixels.as_view().row(0), bytes);
+        }
+    }
+}
+
+#[test]
+fn pending_orientation_survives_native_reencoding() {
+    for (order, color, raw) in [
+        (
+            ChannelOrder::Rgb,
+            ColorSpace::SRGB,
+            vec![12, 34, 56, 78, 90, 123],
+        ),
+        (
+            ChannelOrder::Cmyk,
+            ColorSpace::cmyk(false, AlphaMode::None, None),
+            vec![12, 34, 56, 78, 90, 123, 45, 67],
+        ),
+        (
+            ChannelOrder::Rgba,
+            ColorSpace::SRGB.with_alpha(AlphaMode::Straight),
+            vec![12, 34, 56, 0, 78, 90, 123, 255],
+        ),
+    ] {
+        let format = PixelFormat::new(SampleLayout::new(SampleType::U8, order), color).unwrap();
+        let mut pixels = PixelBuf::from_bytes(raw.clone(), 2, 1, format)
+            .unwrap()
+            .with_orientation(zenpixels::Orientation::Rotate90);
+        for big in [false, true] {
+            let data = encode(
+                &pixels.as_view(),
+                &uncompressed().with_big_tiff(big),
+                &Unstoppable,
+            )
+            .unwrap();
+            let decoded = decode(&data, &native(), &Unstoppable).unwrap();
+            assert_eq!(decoded.info.orientation, Some(6));
+            pixels = decoded.pixels;
+            assert_eq!(
+                pixels.as_view().orientation(),
+                zenpixels::Orientation::Rotate90
+            );
+            assert_eq!(pixels.as_view().row(0), raw);
+        }
+    }
+}
+
+#[cfg(feature = "zencodec")]
+#[test]
+fn adapter_writes_one_orientation_and_clears_it_after_baking() {
+    use zencodec::decode::{Decode, DecodeJob, DecoderConfig};
+    use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
+    use zencodec::{Metadata, MetadataPolicy, OrientationHint};
+    use zenpixels::Orientation::{FlipH, Identity, Rotate90};
+    use zentiff::codec::{TiffDecoderCodecConfig, TiffEncoderCodecConfig};
+    let format = PixelFormat::new(
+        SampleLayout::RGBA8,
+        ColorSpace::SRGB.with_alpha(AlphaMode::Opaque),
+    )
+    .unwrap();
+    let pixels = PixelBuf::from_bytes(vec![12, 34, 56, 0, 78, 90, 123, 1], 2, 1, format)
+        .unwrap()
+        .with_orientation(Rotate90);
+    let encoder = |orientation| {
+        TiffEncoderCodecConfig::from_config(uncompressed())
+            .job()
+            .try_with_metadata_policy(
+                Metadata::none().with_orientation(orientation),
+                MetadataPolicy::PreserveExact,
+            )
+            .unwrap()
+            .encoder()
+            .unwrap()
+    };
+    for orientation in [Identity, Rotate90] {
+        let file = encoder(orientation).encode(pixels.as_view()).unwrap();
+        let stored = decode(file.data(), &native(), &Unstoppable).unwrap();
+        assert_eq!(
+            stored.pixels.as_view().row(0),
+            [12, 34, 56, 255, 78, 90, 123, 255]
+        );
+        assert_eq!(stored.info.orientation, Some(6));
+        for (hint, size, pending) in [
+            (OrientationHint::Preserve, (2, 1), Rotate90),
+            (OrientationHint::Correct, (1, 2), Identity),
+            (OrientationHint::ExactTransform(Identity), (2, 1), Identity),
+        ] {
+            let output = TiffDecoderCodecConfig::from_config(native())
+                .job()
+                .with_orientation(hint)
+                .decoder(std::borrow::Cow::Borrowed(file.data()), &[])
+                .unwrap()
+                .decode()
+                .unwrap();
+            assert_eq!((output.width(), output.height()), size);
+            assert_eq!(output.info().orientation, pending);
+            assert_eq!(output.pixels().orientation(), pending);
+            let again = encoder(pending).encode(output.pixels()).unwrap();
+            let decoded = decode(again.data(), &native(), &Unstoppable).unwrap();
+            assert_eq!(
+                decoded.info.orientation,
+                if pending == Identity { None } else { Some(6) }
+            );
+            assert_eq!(
+                decoded.pixels.as_view().as_contiguous_bytes().unwrap(),
+                [12, 34, 56, 255, 78, 90, 123, 255]
+            );
+        }
+    }
+    assert!(encoder(FlipH).encode(pixels.as_view()).is_err());
+}
+
+#[cfg(feature = "collections")]
+#[test]
+fn pages_use_current_orientation_and_opaque_samples() {
+    use zencodec::image::{ImageGeometry, ImageInterpretation, ImageOutput};
+    use zencodec::source::SliceReadAt;
+    use zenpixels::Orientation::{FlipH, Identity, Rotate90};
+    use zentiff::collection::encode_pages;
+
+    let geometry = ImageGeometry {
+        canvas_width: 2,
+        canvas_height: 1,
+        region: zenpixels::PixelRect {
+            x: 0,
+            y: 0,
+            width: 2,
+            height: 1,
+        },
+    };
+    let page = |pending, current| {
+        let mut facts = ImageInterpretation::packed(geometry, current);
+        facts
+            .source_details
+            .insert(zencodec::Metadata::none().with_orientation(FlipH));
+        let format = PixelFormat::new(
+            SampleLayout::RGBA8,
+            ColorSpace::SRGB.with_alpha(AlphaMode::Opaque),
+        )
+        .unwrap();
+        let pixels = PixelBuf::from_bytes(vec![12, 34, 56, 0, 78, 90, 123, 1], 2, 1, format)
+            .unwrap()
+            .with_orientation(pending);
+        ImageOutput::packed(pixels, Vec::new(), facts).unwrap()
+    };
+    let pages = [Ok(page(Rotate90, Rotate90)), Ok(page(Identity, Identity))];
+    let data = encode_pages(pages, &uncompressed(), &Unstoppable).unwrap();
+    for (index, orientation) in [(0, Rotate90), (1, Identity)] {
+        let image = zentiff::decode_region(
+            SliceReadAt::new(&data),
+            index,
+            geometry.region,
+            &native(),
+            &Unstoppable,
+        )
+        .unwrap();
+        assert_eq!(image.interpretation().orientation, Some(orientation));
+        image
+            .with_pixels(|view| {
+                assert_eq!(view.orientation(), orientation);
+                assert_eq!(view.row(0), [12, 34, 56, 255, 78, 90, 123, 255]);
+            })
+            .unwrap();
+    }
+    assert!(encode_pages([Ok(page(Rotate90, FlipH))], &uncompressed(), &Unstoppable).is_err());
+}

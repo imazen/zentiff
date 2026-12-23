@@ -540,7 +540,7 @@ impl zencodec::encode::Encoder for TiffCodecEncoder {
 
         self.check_limits(&pixels).map_err(CodecError::of)?;
 
-        let encode_meta = lower_metadata(self.metadata.as_ref(), &self.policy, pixels.format())
+        let encode_meta = lower_metadata(self.metadata.as_ref(), &self.policy, &pixels)
             .map_err(CodecError::of)?;
         if self.require_metadata
             && let Some(required) = self.metadata.as_ref()
@@ -570,6 +570,19 @@ impl zencodec::encode::Encoder for TiffCodecEncoder {
     }
 }
 
+/// These describe the same pending display transform, so never compose them.
+fn pending_orientation(a: Orientation, b: Orientation) -> crate::Result<Orientation> {
+    if a.is_identity() {
+        Ok(b)
+    } else if b.is_identity() || a == b {
+        Ok(a)
+    } else {
+        Err(at!(TiffError::InvalidInput(
+            "conflicting TIFF orientations".into()
+        )))
+    }
+}
+
 /// Lower the requested [`Metadata`] (already filtered by any
 /// [`try_with_metadata_policy`](zencodec::encode::EncodeJob::try_with_metadata_policy))
 /// plus the color-emit policy into the format-agnostic
@@ -580,10 +593,12 @@ impl zencodec::encode::Encoder for TiffCodecEncoder {
 pub(crate) fn lower_metadata(
     meta: Option<&Metadata>,
     policy: &EncodePolicy,
-    spec: &PixelFormat,
+    pixels: &PixelView<'_>,
 ) -> crate::Result<crate::encode::TiffEncodeMeta> {
     let empty = Metadata::none();
     let meta = meta.unwrap_or(&empty);
+    let spec = pixels.format();
+    let orientation = pending_orientation(pixels.orientation(), meta.orientation)?;
     let mut src = SourceColor::default().with_channel_count(spec.layout().channels() as u8);
     if let Some(c) = meta.cicp {
         src = src.with_cicp(c).with_color_authority(ColorAuthority::Cicp);
@@ -661,12 +676,6 @@ pub(crate) fn lower_metadata(
     };
     let exif = meta.exif.as_deref().map(<[u8]>::to_vec);
     let xmp = meta.xmp.as_deref().map(<[u8]>::to_vec);
-
-    // --- Orientation → IFD0 tag 274 --------------------------------------
-    let orientation = match meta.orientation {
-        Orientation::Identity => None,
-        o => Some(o.to_exif() as u16),
-    };
 
     Ok(crate::encode::TiffEncodeMeta {
         icc,
@@ -972,10 +981,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for TiffDecodeJob {
         // decoder will apply. `Preserve` applies nothing (output = stored dims,
         // `Identity` recorded); a bake hint outputs the resolved orientation's
         // dims and records it.
-        let intrinsic = tiff_info
-            .orientation
-            .and_then(|v| Orientation::from_exif(v as u8))
-            .unwrap_or(Orientation::Identity);
+        let intrinsic = tiff_info.pending_orientation();
         let resolved = if self.orientation.bakes() {
             resolve_orientation(self.orientation, intrinsic)
         } else {
@@ -1133,10 +1139,7 @@ pub(crate) fn tiff_info_to_image_info(tiff: &TiffInfo) -> ImageInfo {
             crate::TiffColorType::RGBA(_) | crate::TiffColorType::CMYKA(_)
         );
 
-    let orientation = tiff
-        .orientation
-        .and_then(|v| Orientation::from_exif(v as u8))
-        .unwrap_or_default();
+    let orientation = tiff.pending_orientation();
 
     // `with_bit_depth` / `with_channel_count` populate `source_color.bit_depth`
     // and `source_color.channel_count` (they are convenience setters for those
@@ -1266,7 +1269,7 @@ fn apply_orientation_to_output(
     let (buf, mut details) = output.into_parts();
     let resolved = resolve_orientation(hint, details.info.orientation);
     let baked = if resolved.is_identity() {
-        buf
+        buf.with_orientation(Orientation::Identity)
     } else {
         let mut oriented = zenpixels_convert::orient::apply_orientation(&buf.as_view(), resolved)
             .map_err(|err| {
