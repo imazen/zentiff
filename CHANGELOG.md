@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+- The optional `jpeg-legacy` decoder now uses zune-jpeg 0.5.17. Its rounding
+  can change decoded samples. Both JPEG paths now match LibTIFF exactly on
+  the five JPEG layout fixtures.
+
 ### QUEUED BREAKING CHANGES
 
 <!-- Record changes that need a future breaking release here. -->

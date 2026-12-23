@@ -369,24 +369,31 @@ impl Template {
 
 /// Scans the image data for a NEWLEN marker segment, as libtiff does with `jbg_newlen` before
 /// decoding, and returns the new height if there is one.
-fn new_length(data: &[u8]) -> Option<u32> {
+fn new_length(data: &[u8], stop: &dyn enough::Stop) -> TiffResult<Option<u32>> {
     let mut pos = 0;
-    while pos + 1 < data.len() {
+    let mut checked = 0;
+    while pos < data.len().saturating_sub(1) {
+        if pos - checked >= 16384 {
+            stop.check()?;
+            checked = pos;
+        }
         if data[pos] != ESC {
             pos += 1;
             continue;
         }
         match data[pos + 1] {
-            NEWLEN => return data.get(pos + 2..pos + 6).map(be32),
+            NEWLEN => return Ok(data.get(pos + 2..pos + 6).map(be32)),
             COMMENT => {
-                let len = data.get(pos + 2..pos + 6).map(be32)? as usize;
-                pos = pos.checked_add(6 + len)?;
+                let Some(len) = data.get(pos + 2..pos + 6).map(be32) else {
+                    return Ok(None);
+                };
+                pos = pos.saturating_add(6).saturating_add(len as usize);
             }
             ATMOVE => pos += 8,
             _ => pos += 2,
         }
     }
-    None
+    Ok(None)
 }
 
 /// The default deterministic-prediction tables (T.82 Tables 19 to 22, phases 0 to 3), packed
@@ -611,7 +618,8 @@ fn decode_lowest_stripe(
     first: u32,
     end: u32,
     moves: &[(u32, i64, i64)],
-) {
+    stop: &dyn enough::Stop,
+) -> TiffResult<()> {
     let tpb_context = if layer.template.two_line {
         TPB_CONTEXT_TWO_LINE
     } else {
@@ -619,7 +627,8 @@ fn decode_lowest_stripe(
     };
     let row_bytes = layer.bitmap.row_bytes;
     for y in first..end {
-        apply_moves(&mut layer.template, moves, first, y);
+        stop.check()?;
+        apply_moves(&mut layer.template, moves, first, y, stop)?;
         let yy = i64::from(y);
         if tpbon {
             let slntp = decoder.decode_in(&mut layer.model, tpb_context);
@@ -635,12 +644,16 @@ fn decode_lowest_stripe(
             }
         }
         for x in 0..layer.bitmap.width {
+            if x > 0 && x % 8192 == 0 {
+                stop.check()?;
+            }
             let context = layer.template.context(&layer.bitmap, x, yy);
             if decoder.decode_in(&mut layer.model, context) == 1 {
                 layer.bitmap.set(x, yy);
             }
         }
     }
+    Ok(())
 }
 
 /// Decodes one stripe of a differential layer from the layer below.
@@ -654,15 +667,20 @@ fn decode_differential_stripe(
     first: u32,
     end: u32,
     moves: &[(u32, i64, i64)],
-) {
+    stop: &dyn enough::Stop,
+) -> TiffResult<()> {
     for y in first..end {
-        apply_moves(&mut layer.template, moves, first, y);
+        stop.check()?;
+        apply_moves(&mut layer.template, moves, first, y, stop)?;
         let yy = i64::from(y);
         // The pseudo-pixel LNTP starts each line pair.
         if tpdon && y & 1 == 0 {
             layer.lntp = decoder.decode_in(&mut layer.model, TPD_CONTEXT);
         }
         for x in 0..layer.bitmap.width {
+            if x > 0 && x % 8192 == 0 {
+                stop.check()?;
+            }
             let (lx, ly) = (x >> 1, yy >> 1);
             if tpdon && layer.lntp == 0 {
                 let color = low.get(lx, ly);
@@ -691,21 +709,32 @@ fn decode_differential_stripe(
             }
         }
     }
+    Ok(())
 }
 
 /// Applies the AT movements that take effect at line `y` of the stripe starting at `first`.
-fn apply_moves(template: &mut Template, moves: &[(u32, i64, i64)], first: u32, y: u32) {
-    for &(line, tx, ty) in moves {
+fn apply_moves(
+    template: &mut Template,
+    moves: &[(u32, i64, i64)],
+    first: u32,
+    y: u32,
+    stop: &dyn enough::Stop,
+) -> TiffResult<()> {
+    for (i, &(line, tx, ty)) in moves.iter().enumerate() {
+        if i > 0 && i % 8192 == 0 {
+            stop.check()?;
+        }
         if first.checked_add(line) == Some(y) {
             template.tx = tx;
             template.ty = ty;
         }
     }
+    Ok(())
 }
 
 /// Decodes one bi-level image entity to rows of `ceil(XD / 8)` bytes, `YD` rows (after a
 /// NEWLEN marker segment, if any). `limit` bounds the decoded size.
-pub(crate) fn decode(bie: &[u8], limit: usize) -> TiffResult<Vec<u8>> {
+pub(crate) fn decode(bie: &[u8], limit: usize, stop: &dyn enough::Stop) -> TiffResult<Vec<u8>> {
     let bih = bie.get(..20).ok_or_else(|| corrupt("header truncated"))?;
     let (dl, d, planes) = (bih[0], bih[1], bih[2]);
     let (mut width, mut height, l0) = (be32(&bih[4..]), be32(&bih[8..]), be32(&bih[12..]));
@@ -727,7 +756,7 @@ pub(crate) fn decode(bie: &[u8], limit: usize) -> TiffResult<Vec<u8>> {
         pos += 1728;
     }
     let data = bie.get(pos..).ok_or_else(|| corrupt("header truncated"))?;
-    if let Some(new_height) = new_length(data) {
+    if let Some(new_height) = new_length(data, stop)? {
         if new_height > 0 && new_height <= height {
             height = new_height;
         }
@@ -785,6 +814,7 @@ pub(crate) fn decode(bie: &[u8], limit: usize) -> TiffResult<Vec<u8>> {
         for stripe in 0..stripes {
             // Floating marker segments between stripes.
             while data.get(pos) == Some(&ESC) {
+                stop.check()?;
                 match data.get(pos + 1) {
                     Some(&ATMOVE) => {
                         let m = data
@@ -812,6 +842,9 @@ pub(crate) fn decode(bie: &[u8], limit: usize) -> TiffResult<Vec<u8>> {
             // One stripe data entity: protected coded data up to ESC SDNORM or ESC SDRST.
             scd.clear();
             let terminator = loop {
+                if scd.len() % 16384 == 0 {
+                    stop.check()?;
+                }
                 match data.get(pos) {
                     None => return Err(corrupt("stripe data truncated")),
                     Some(&ESC) => match data.get(pos + 1) {
@@ -855,7 +888,8 @@ pub(crate) fn decode(bie: &[u8], limit: usize) -> TiffResult<Vec<u8>> {
                     first,
                     end,
                     &moves,
-                ),
+                    stop,
+                )?,
                 Some(low_layer) => {
                     let low_first = stripe.saturating_mul(low_layer.lines);
                     let low_end = low_first
@@ -878,7 +912,8 @@ pub(crate) fn decode(bie: &[u8], limit: usize) -> TiffResult<Vec<u8>> {
                         first,
                         end,
                         &moves,
-                    );
+                        stop,
+                    )?;
                 }
             }
             // Coded data left over once the stripe's lines are decoded means the data does

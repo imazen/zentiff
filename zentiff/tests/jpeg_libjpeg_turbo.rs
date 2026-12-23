@@ -47,10 +47,10 @@ fn jpeg_pages_match_libjpeg_turbo() {
 }
 
 // libtiff exposes the stored components. The reference applies TIFF's WhiteIsZero
-// inversion, planar interleave, and CMYK-to-RGBA conversion where needed. The legacy
-// hashes preserve the previous decoder's rounding on the same fixtures.
+// inversion, planar interleave, and CMYK-to-RGBA conversion where needed.
+// Both decoder features must match the same independent reference.
 #[test]
-fn jpeg_layouts_match_the_selected_decoder() {
+fn jpeg_layouts_match_libtiff() {
     use zentiff::TiffColorType::{CMYK, Gray, RGB, RGBA};
 
     let cases = [
@@ -59,38 +59,33 @@ fn jpeg_layouts_match_the_selected_decoder() {
             include_bytes!("fixtures/jpeg-layouts/gray-white-is-zero.tif").as_slice(),
             (16, 16, 1, Gray(8)),
             0x08f770207be7db1a,
-            0xb530a6b2db2a7028,
         ),
         (
             "cmyk",
             include_bytes!("fixtures/jpeg-layouts/cmyk.tif").as_slice(),
             (16, 16, 4, CMYK(8)),
             0x0ad0b86676feb80d,
-            0x3f62f1cc2727eaa6,
         ),
         (
             "planar-rgb",
             include_bytes!("fixtures/jpeg-layouts/planar-rgb.tif").as_slice(),
             (16, 16, 3, RGB(8)),
             0xeed9d78e2ac06f11,
-            0x01e44264679a7a69,
         ),
         (
             "rgb-with-extra-sample",
             include_bytes!("fixtures/jpeg-layouts/rgb-with-extra-sample.tif").as_slice(),
             (16, 16, 4, RGBA(8)),
             0x2fee1eaa4ec14d65,
-            0x764286c4b3ade207,
         ),
         (
             "changed-color-space-second-tile",
             include_bytes!("fixtures/jpeg-layouts/changed-color-space-second-tile.tif").as_slice(),
             (32, 16, 3, RGB(8)),
             0x45304815a1e5f76c,
-            0x1b7a4344eac50e8c,
         ),
     ];
-    for (name, data, (width, height, channels, color), libtiff, legacy) in cases {
+    for (name, data, (width, height, channels, color), libtiff) in cases {
         let image = decode(data, &TiffDecodeConfig::default(), &Unstoppable).unwrap();
         assert_eq!(
             (image.pixels.width(), image.pixels.height()),
@@ -100,14 +95,6 @@ fn jpeg_layouts_match_the_selected_decoder() {
         assert_eq!(image.info.color_type, color, "{name}");
         let pixels = image.pixels.as_view().as_contiguous_bytes().unwrap();
         assert_eq!(pixels.len(), (width * height * channels) as usize, "{name}");
-        assert_eq!(
-            fnv1a64(pixels),
-            if cfg!(feature = "jpeg") {
-                libtiff
-            } else {
-                legacy
-            },
-            "{name}"
-        );
+        assert_eq!(fnv1a64(pixels), libtiff, "{name}: differs from libtiff");
     }
 }

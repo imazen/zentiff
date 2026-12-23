@@ -1,11 +1,13 @@
 //! Assemble TIFF CCITT strips and tiles with the upstream fax decoder.
 
 #![allow(deprecated)] // Match the published tiff 0.11 decoder API.
-use crate::fax_backend::unified::{DecodeOptions, Decoder, Error};
+use crate::fax_backend::unified::{ByteSource, DecodeOptions, Decoder, Error, Row};
 use crate::tiff;
 use crate::tiff::{decoder::DecodingResult, tags::Tag};
 use alloc::{format, vec::Vec};
-use enough::Stop;
+use enough::{Stop, StopReason};
+
+mod input;
 use std::io::{Read, Seek};
 use whereat::at;
 
@@ -105,23 +107,53 @@ pub(crate) fn decode<R: Read + Seek>(
         .map_err(fax_error)?
         .with_msb_first(msb)
         .with_black_is_1(black_is_1);
-        let mut decoder = Decoder::from_slice(strip, options).map_err(fax_error)?;
         let active_bytes = chunk_stride.min(stride - x as usize / 8);
-        for scan in 0..rows {
-            stop.check()
-                .map_err(|reason| at!(TiffError::from(reason)))?;
-            let decoded = decoder.next_row().map_err(fax_error)?.ok_or_else(invalid)?;
+        let store = |scan: u32, decoded: Row<'_>| {
             if scan < active_rows {
                 decoded.pack(&mut row);
                 let start = (y + scan) as usize * stride + x as usize / 8;
                 packed[start..start + active_bytes].copy_from_slice(&row[..active_bytes]);
             }
+        };
+        if stop.may_stop() {
+            let decoder = Decoder::new(input::bytes(strip, stop), options).map_err(input_error)?;
+            read_rows(decoder, rows, stop, store, input_error)?;
+        } else {
+            let decoder = Decoder::from_slice(strip, options).map_err(fax_error)?;
+            read_rows(decoder, rows, stop, store, fax_error)?;
         }
     }
     Ok(DecodingResult::U8(packed))
 }
 
-fn fax_error(error: Error) -> whereat::At<TiffError> {
+fn read_rows<R: ByteSource>(
+    mut decoder: Decoder<R>,
+    rows: u32,
+    stop: &dyn Stop,
+    mut store: impl FnMut(u32, Row<'_>),
+    map_error: impl Fn(Error<R::Error>) -> whereat::At<TiffError>,
+) -> Result<()> {
+    for scan in 0..rows {
+        stop.check()
+            .map_err(|reason| at!(TiffError::from(reason)))?;
+        let decoded = decoder.next_row().map_err(&map_error)?.ok_or_else(|| {
+            at!(TiffError::InvalidInput(
+                "invalid CCITT strip or tile".into()
+            ))
+        })?;
+        store(scan, decoded);
+    }
+    Ok(())
+}
+
+fn input_error(error: Error<StopReason>) -> whereat::At<TiffError> {
+    match error {
+        Error::Reader(reason) => at!(TiffError::Stopped(reason)),
+        other => fax_error(other),
+    }
+}
+
+fn fax_error<E>(error: Error<E>) -> whereat::At<TiffError> {
     match error {
         Error::Unsupported => at!(TiffError::UnsupportedFeature(
             "CCITT uncompressed mode".into()

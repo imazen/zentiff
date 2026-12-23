@@ -21,7 +21,16 @@ pub use self::uncompressed::Uncompressed;
 pub trait CompressionAlgorithm {
     /// The algorithm writes data directly into the writer.
     /// It returns the total number of bytes written.
-    fn write_to<W: Write>(&mut self, writer: &mut W, bytes: &[u8]) -> Result<u64, io::Error>;
+    fn write_to<W: Write>(&mut self, writer: &mut W, bytes: &[u8]) -> Result<u64, io::Error> {
+        self.write_with_stop(writer, bytes, &enough::Unstoppable)
+    }
+
+    fn write_with_stop<W: Write>(
+        &mut self,
+        writer: &mut W,
+        bytes: &[u8],
+        stop: &dyn enough::Stop,
+    ) -> io::Result<u64>;
 }
 
 /// An algorithm used for compression with associated enums and optional configurations.
@@ -52,14 +61,19 @@ impl Default for Compressor {
 }
 
 impl CompressionAlgorithm for Compressor {
-    fn write_to<W: Write>(&mut self, writer: &mut W, bytes: &[u8]) -> Result<u64, io::Error> {
+    fn write_with_stop<W: Write>(
+        &mut self,
+        writer: &mut W,
+        bytes: &[u8],
+        stop: &dyn enough::Stop,
+    ) -> io::Result<u64> {
         match self {
-            Compressor::Uncompressed(algorithm) => algorithm.write_to(writer, bytes),
+            Compressor::Uncompressed(algorithm) => algorithm.write_with_stop(writer, bytes, stop),
             #[cfg(feature = "lzw")]
-            Compressor::Lzw(algorithm) => algorithm.write_to(writer, bytes),
+            Compressor::Lzw(algorithm) => algorithm.write_with_stop(writer, bytes, stop),
             #[cfg(feature = "deflate")]
-            Compressor::Deflate(algorithm) => algorithm.write_to(writer, bytes),
-            Compressor::Packbits(algorithm) => algorithm.write_to(writer, bytes),
+            Compressor::Deflate(algorithm) => algorithm.write_with_stop(writer, bytes, stop),
+            Compressor::Packbits(algorithm) => algorithm.write_with_stop(writer, bytes, stop),
         }
     }
 }

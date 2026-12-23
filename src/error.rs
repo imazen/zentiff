@@ -30,7 +30,6 @@ quick_error! {
         /// An I/O Error occurred while decoding the image.
         IoError(err: io::Error) {
             display("{err}")
-            from()
             source(err)
         }
         /// The Limits of the Decoder is exceeded.
@@ -51,6 +50,22 @@ quick_error! {
             from()
             source(err)
         }
+    }
+}
+
+// Interrupted is retried by read_exact/write_all. Use a typed payload
+// so a one-shot stop cannot be consumed or mistaken for damaged input.
+pub(crate) fn stopped_io(reason: enough::StopReason) -> io::Error {
+    io::Error::other(TiffError::Stopped(reason))
+}
+
+impl From<io::Error> for TiffError {
+    fn from(error: io::Error) -> Self {
+        if let Some(Self::Stopped(reason)) = error.get_ref().and_then(|e| e.downcast_ref::<Self>())
+        {
+            return Self::Stopped(*reason);
+        }
+        Self::IoError(error)
     }
 }
 

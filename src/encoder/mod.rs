@@ -788,6 +788,17 @@ impl<'a, W: 'a + Write + Seek, T: ColorType, K: TiffKind> ImageEncoder<'a, W, T,
     where
         [T::Inner]: TiffValue,
     {
+        self.write_strip_with_stop(value, &enough::Unstoppable)
+    }
+
+    fn write_strip_with_stop(
+        &mut self,
+        value: &[T::Inner],
+        stop: &dyn enough::Stop,
+    ) -> TiffResult<()>
+    where
+        [T::Inner]: TiffValue,
+    {
         let samples = self.next_strip_sample_count();
         if u64::try_from(value.len())? != samples {
             return Err(io::Error::new(
@@ -799,21 +810,25 @@ impl<'a, W: 'a + Write + Seek, T: ColorType, K: TiffKind> ImageEncoder<'a, W, T,
 
         // Prediction goes back one full pixel, including extra samples.
         let samples_per_pixel = T::BITS_PER_SAMPLE.len() + self.extra_samples.len();
-        let offset = match self.predictor {
-            Predictor::None => self.encoder.write_data(value)?,
+        let offset = self.encoder.writer.offset();
+        let writer = &mut self.encoder.writer;
+        match self.predictor {
+            Predictor::None => writer.write_bytes_with_stop(&value.data(), stop)?,
             Predictor::Horizontal => {
                 let mut row_result = Vec::with_capacity(value.len());
                 for row in value.chunks_exact(self.row_samples as usize) {
+                    stop.check()?;
                     T::horizontal_predict(row, samples_per_pixel, &mut row_result);
                 }
-                self.encoder.write_data(row_result.as_slice())?
+                writer.write_bytes_with_stop(&row_result.as_slice().data(), stop)?
             }
             Predictor::FloatingPoint => {
                 let mut row_result = Vec::with_capacity(std::mem::size_of_val(value));
                 for row in value.chunks_exact(self.row_samples as usize) {
+                    stop.check()?;
                     T::floating_point_predict(row, samples_per_pixel, &mut row_result);
                 }
-                self.encoder.write_data(row_result.as_slice())?
+                writer.write_bytes_with_stop(&row_result.as_slice().data(), stop)?
             }
         };
 
@@ -838,20 +853,29 @@ impl<'a, W: 'a + Write + Seek, T: ColorType, K: TiffKind> ImageEncoder<'a, W, T,
 
     /// Apply the configured compressor to a single strip, leaving IFD
     /// writes uncompressed even if writing this strip fails.
-    pub(crate) fn write_compressed_strip(&mut self, value: &[T::Inner]) -> TiffResult<()>
+    pub(crate) fn write_compressed_strip(
+        &mut self,
+        value: &[T::Inner],
+        stop: &dyn enough::Stop,
+    ) -> TiffResult<()>
     where
         [T::Inner]: TiffValue,
     {
         self.encoder
             .writer
             .set_compression(self.compression.get_algorithm());
-        let result = self.write_strip(value);
+        let result = self.write_strip_with_stop(value, stop);
         self.encoder.writer.reset_compression();
         result
     }
 
     /// The caller has packed unsigned codes into independently padded TIFF rows.
-    pub(crate) fn write_packed_strip(&mut self, value: &[u8], bits: u16) -> TiffResult<()> {
+    pub(crate) fn write_packed_strip(
+        &mut self,
+        value: &[u8],
+        bits: u16,
+        stop: &dyn enough::Stop,
+    ) -> TiffResult<()> {
         let rows = self.next_strip_sample_count() / self.row_samples;
         let bytes = self
             .row_samples
@@ -871,9 +895,11 @@ impl<'a, W: 'a + Write + Seek, T: ColorType, K: TiffKind> ImageEncoder<'a, W, T,
         self.encoder
             .writer
             .set_compression(self.compression.get_algorithm());
-        let offset = self.encoder.write_data(value);
+        let offset = self.encoder.writer.offset();
+        let result = self.encoder.writer.write_bytes_with_stop(value, stop);
         self.encoder.writer.reset_compression();
-        self.record_strip(offset?)
+        result?;
+        self.record_strip(offset)
     }
 
     /// Write strips from data

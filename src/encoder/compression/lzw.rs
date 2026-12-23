@@ -14,7 +14,12 @@ impl Compression for Lzw {
 }
 
 impl CompressionAlgorithm for Lzw {
-    fn write_to<W: Write>(&mut self, writer: &mut W, bytes: &[u8]) -> Result<u64, io::Error> {
+    fn write_with_stop<W: Write>(
+        &mut self,
+        writer: &mut W,
+        bytes: &[u8],
+        stop: &dyn enough::Stop,
+    ) -> io::Result<u64> {
         let mut encoder = LZWEncoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8);
         let mut stream = encoder.into_stream(writer);
         // Bound the streaming buffer independently of weezl's default.
@@ -24,9 +29,21 @@ impl CompressionAlgorithm for Lzw {
         let mut buffer =
             bytemuck::allocation::try_zeroed_vec(size).map_err(|()| io::ErrorKind::OutOfMemory)?;
         stream.set_buffer(&mut buffer);
-        let result = stream.encode_all(bytes);
-        let byte_count = result.bytes_written as u64;
-        result.status.map(|_| byte_count)
+        // Preserve a single dictionary and end marker across input blocks.
+        let mut remaining = bytes;
+        let mut written = 0;
+        while remaining.len() > 16384 {
+            stop.check().map_err(crate::tiff::error::stopped_io)?;
+            let (head, tail) = remaining.split_at(16384);
+            let result = stream.encode(head);
+            result.status?;
+            written += result.bytes_written as u64;
+            remaining = tail;
+        }
+        stop.check().map_err(crate::tiff::error::stopped_io)?;
+        let result = stream.encode_all(remaining);
+        result.status?;
+        Ok(written + result.bytes_written as u64)
     }
 }
 

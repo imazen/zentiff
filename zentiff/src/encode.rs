@@ -756,10 +756,10 @@ where
         let layout = pixels.format().layout();
         if layout.packing().is_full() {
             let samples = aligned::<C::Inner>(&data)?;
-            image.write_compressed_strip(&samples)
+            image.write_compressed_strip(&samples, cancel)
         } else {
             let packed = packed::pack(&data, strip.row_bytes(), layout, cancel)?;
-            image.write_packed_strip(&packed, u16::from(layout.effective_bits()))
+            image.write_packed_strip(&packed, u16::from(layout.effective_bits()), cancel)
         }
         .map_err(|e| at!(TiffError::from_tiff(e)))?;
     }

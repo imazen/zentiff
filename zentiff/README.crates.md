@@ -91,7 +91,13 @@ Decode and encode accept an `enough::Stop` for cooperative cancellation
 and return `whereat::At<TiffError>` with source context. Encoding targets
 128 KiB of input per strip, with a minimum of one row. PackBits uses one
 row per strip. LZW uses up to 64 KiB for its stream output buffer, plus
-the dictionary. A wide row or a codec call can delay a cancellation check.
+the dictionary.
+
+Deflate, WebP, Zstandard (zenzstd) and zenjpeg receive the caller's stop
+token directly. LZW and PackBits check between blocks. CCITT Group 3
+and 4 check between rows and during compressed input. LZMA and the
+alternate Zstandard decoder check during streaming I/O. A wide row or
+a call into LERC or legacy JPEG can still delay cancellation.
 
 ## Feature flags
 
@@ -117,9 +123,11 @@ The default JPEG path handles WhiteIsZero gray, CMYK, separate-plane RGB,
 and RGB with an extra sample. It reads each tile's JPEG header when the encoded
 color space differs from the TIFF photometric tag.
 
-For the previous zune-jpeg output on all supported JPEG pages, disable
-default features and enable `deflate,fax,jpeg-legacy,lzw`. Add `lzma`
-and `lerc` if your inputs use those codecs.
+Enable `jpeg-legacy` for old-style JPEG (compression 6) and as a fallback
+for layouts outside zenjpeg's TIFF path. To use zune-jpeg alone for JPEG,
+disable default features and enable `deflate,fax,jpeg-legacy,lzw`.
+Both JPEG paths match the same LibTIFF reference on five layout fixtures.
+The legacy decoder's rounding changed with the update to zune-jpeg 0.5.17.
 
 ## Upgrading from 0.1.2
 

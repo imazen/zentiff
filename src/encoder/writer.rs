@@ -78,7 +78,17 @@ impl<W: Write> TiffWriter<W> {
     }
 
     pub fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), io::Error> {
-        self.byte_count = self.compressor.write_to(&mut self.writer, bytes)?;
+        self.write_bytes_with_stop(bytes, &enough::Unstoppable)
+    }
+
+    pub(super) fn write_bytes_with_stop(
+        &mut self,
+        bytes: &[u8],
+        stop: &dyn enough::Stop,
+    ) -> io::Result<()> {
+        self.byte_count = self
+            .compressor
+            .write_with_stop(&mut self.writer, bytes, stop)?;
         self.offset += self.byte_count;
         Ok(())
     }

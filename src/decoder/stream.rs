@@ -125,23 +125,109 @@ impl<R: Read> EndianReader<R> {
 // # READERS
 //
 
+/// Bound work between checks even when a decoder consumes input without
+/// producing output (for example a run of PackBits no-op codes).
+pub(super) struct CheckedReader<'a, R> {
+    inner: R,
+    stop: &'a dyn enough::Stop,
+    remaining: usize,
+}
+
+impl<'a, R> CheckedReader<'a, R> {
+    pub(super) fn new(inner: R, stop: &'a dyn enough::Stop) -> Self {
+        Self {
+            inner,
+            stop,
+            remaining: 16 * 1024,
+        }
+    }
+}
+
+impl<R: Read> Read for CheckedReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.remaining == 0 {
+            self.stop.check().map_err(crate::tiff::error::stopped_io)?;
+            self.remaining = 16 * 1024;
+        }
+        let size = buf.len().min(self.remaining);
+        let n = self.inner.read(&mut buf[..size])?;
+        self.remaining -= n;
+        Ok(n)
+    }
+}
+
+pub(super) fn read_chunk(
+    reader: impl Read,
+    len: u64,
+    stop: &dyn enough::Stop,
+) -> crate::tiff::TiffResult<Vec<u8>> {
+    let mut compressed = Vec::new();
+    compressed
+        .try_reserve_exact(usize::try_from(len)?)
+        .map_err(|_| crate::tiff::TiffError::LimitsExceeded)?;
+    CheckedReader::new(reader, stop)
+        .take(len)
+        .read_to_end(&mut compressed)?;
+    Ok(compressed)
+}
+
 /// Read a zlib-compressed strip or tile.
 #[cfg(feature = "deflate")]
-pub(crate) fn deflate_reader(reader: impl Read) -> impl Read {
-    zenflate::StreamDecompressor::zlib(
-        zenflate::BufReadSource(BufReader::new(reader)),
-        zenflate::DEFAULT_CAPACITY,
-    )
+pub(crate) fn deflate_reader<'a>(
+    reader: impl Read + 'a,
+    stop: &'a dyn enough::Stop,
+) -> impl Read + 'a {
+    // zenflate's Read impl uses fill() without a pulse.
+    struct Inflate<'a, R> {
+        decoder: zenflate::StreamDecompressor<zenflate::BufReadSource<BufReader<R>>>,
+        stop: &'a dyn enough::Stop,
+    }
+
+    impl<R: Read> Read for Inflate<'_, R> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let d = &mut self.decoder;
+            if d.peek().is_empty() && !d.is_done() {
+                d.fill_with_pulse(&how_far::StopOnly::borrowed(self.stop))
+                    .map_err(|e| match e {
+                        zenflate::StreamError::Source(e) => e,
+                        zenflate::StreamError::Decompress(
+                            zenflate::DecompressionError::Stopped(reason),
+                        ) => crate::tiff::error::stopped_io(reason),
+                        e => io::Error::new(io::ErrorKind::InvalidData, e),
+                    })?;
+            }
+            let n = buf.len().min(d.peek().len());
+            buf[..n].copy_from_slice(&d.peek()[..n]);
+            d.advance(n);
+            Ok(n)
+        }
+    }
+
+    Inflate {
+        decoder: zenflate::StreamDecompressor::zlib(
+            zenflate::BufReadSource(BufReader::new(reader)),
+            zenflate::DEFAULT_CAPACITY,
+        ),
+        stop,
+    }
 }
 
 #[cfg(feature = "zstd")]
-pub(crate) fn decode_zstd(compressed: &[u8], limit: usize) -> crate::tiff::TiffResult<Vec<u8>> {
+pub(crate) fn decode_zstd(
+    compressed: &[u8],
+    limit: usize,
+    stop: &dyn enough::Stop,
+) -> crate::tiff::TiffResult<Vec<u8>> {
     use crate::tiff::TiffError;
 
-    zenzstd::decompress(compressed, limit).map_err(|error| match error {
-        zenzstd::DecompressError::OutputSizeExceeded { .. } => TiffError::LimitsExceeded,
-        error => io::Error::new(io::ErrorKind::InvalidData, error).into(),
-    })
+    zenzstd::Decompressor::new()
+        .with_max_output_size(Some(limit))
+        .decompress_to_vec(compressed, stop)
+        .map_err(|error| match error {
+            zenzstd::DecompressError::Cancelled(reason) => TiffError::Stopped(reason),
+            zenzstd::DecompressError::OutputSizeExceeded { .. } => TiffError::LimitsExceeded,
+            error => io::Error::new(io::ErrorKind::InvalidData, error).into(),
+        })
 }
 
 //
@@ -316,9 +402,37 @@ fn fax_byte_iter<R: Read>(reader: R, len: u64, fill_order: u16) -> FaxBytes<R> {
         .chain([Ok(0), Ok(0)])
 }
 
+// The compatibility code tables turn failed refills into a missing code.
+// Retain the original error so a stop cannot become a corrupt-data error.
+#[cfg(feature = "fax")]
+type RefillError = std::rc::Rc<std::cell::Cell<Option<io::Error>>>;
+
+#[cfg(feature = "fax")]
+struct FaxInput<R: Read> {
+    bytes: FaxBytes<R>,
+    failure: RefillError,
+}
+
+#[cfg(feature = "fax")]
+impl<R: Read> Iterator for FaxInput<R> {
+    type Item = io::Result<u8>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self.bytes.next()? {
+            Ok(byte) => Some(Ok(byte)),
+            Err(error) => {
+                let kind = error.kind();
+                self.failure.set(Some(error));
+                Some(Err(kind.into()))
+            }
+        }
+    }
+}
+
 #[cfg(feature = "fax")]
 pub struct Group4Reader<R: Read> {
-    decoder: fax34::decoder::Group4Decoder<FaxBytes<R>>,
+    decoder: fax34::decoder::Group4Decoder<FaxInput<R>>,
+    failure: RefillError,
     line_buf: io::Cursor<Vec<u8>>,
     height: u32,
     width: u32,
@@ -335,11 +449,16 @@ impl<R: Read> Group4Reader<R> {
     ) -> crate::tiff::TiffResult<Self> {
         let (width, height) = dimensions;
 
+        let failure = RefillError::default();
+        let input = FaxInput {
+            bytes: fax_byte_iter(reader, compressed_length, fill_order),
+            failure: failure.clone(),
+        };
+        let decoder = fax34::decoder::Group4Decoder::new(input, width)
+            .map_err(|error| failure.take().unwrap_or(error))?;
         Ok(Self {
-            decoder: fax34::decoder::Group4Decoder::new(
-                fax_byte_iter(reader, compressed_length, fill_order),
-                width,
-            )?,
+            decoder,
+            failure,
             line_buf: io::Cursor::new(Vec::with_capacity(usize::try_from(width)?.div_ceil(8))),
             width,
             height,
@@ -355,7 +474,11 @@ impl<R: Read> Read for Group4Reader<R> {
         if self.line_buf.position() as usize == self.line_buf.get_ref().len()
             && self.y < self.height
         {
-            let next = self.decoder.advance().map_err(std::io::Error::other)?;
+            let next = self.decoder.advance();
+            if let Some(error) = self.failure.take() {
+                return Err(error);
+            }
+            let next = next.map_err(io::Error::other)?;
 
             match next {
                 fax34::decoder::DecodeStatus::End => (),
@@ -419,7 +542,8 @@ impl<R: Read> Read for Group4Reader<R> {
 /// Owning byte reader for Group 3 decoding: the compressed data is consumed
 /// into an iterator so the reader doesn't borrow the buffer.
 #[cfg(feature = "fax")]
-type OwnedBitReader = CountingBitReader<
+type OwnedBitReader<'a> = CountingBitReader<
+    'a,
     fax34::ByteReader<
         core::iter::Map<std::vec::IntoIter<u8>, fn(u8) -> Result<u8, std::convert::Infallible>>,
     >,
@@ -428,21 +552,32 @@ type OwnedBitReader = CountingBitReader<
 /// A bit reader that counts the bits consumed from the start of the chunk, for alignments
 /// wider than a byte.
 #[cfg(feature = "fax")]
-struct CountingBitReader<R> {
+struct CountingBitReader<'a, R> {
+    stop: &'a dyn enough::Stop,
+    stopped: Option<enough::StopReason>,
     inner: R,
     consumed: u64,
 }
 
 #[cfg(feature = "fax")]
-impl<R: fax34::BitReader> fax34::BitReader for CountingBitReader<R> {
+impl<R: fax34::BitReader> fax34::BitReader for CountingBitReader<'_, R> {
     type Error = R::Error;
 
     fn peek(&self, bits: u8) -> Option<u16> {
+        if self.stopped.is_some() {
+            return None;
+        }
         self.inner.peek(bits)
     }
 
     fn consume(&mut self, bits: u8) -> Result<(), Self::Error> {
+        let prev = self.consumed;
         self.consumed += u64::from(bits);
+        // The code tables return Option, so save the first stop and signal
+        // end of input on peek. The row reader returns the original reason.
+        if self.stopped.is_none() && (prev >> 15) != (self.consumed >> 15) {
+            self.stopped = self.stop.check().err();
+        }
         self.inner.consume(bits)
     }
 
@@ -475,8 +610,8 @@ pub enum CcittScheme {
 /// bit and the two-dimensional modes are handled here. The fax crate's `Group3Decoder` only
 /// decodes one-dimensional rows.
 #[cfg(feature = "fax")]
-pub struct Group3Reader {
-    reader: OwnedBitReader,
+pub struct Group3Reader<'a> {
+    reader: OwnedBitReader<'a>,
     line_buf: io::Cursor<Vec<u8>>,
     /// Changing elements of the previous row, the reference for two-dimensional rows.
     reference: Vec<u32>,
@@ -491,7 +626,7 @@ pub struct Group3Reader {
 }
 
 #[cfg(feature = "fax")]
-impl Group3Reader {
+impl<'a> Group3Reader<'a> {
     pub fn new<R: Read>(
         dimensions: (u32, u32),
         reader: R,
@@ -499,6 +634,7 @@ impl Group3Reader {
         fill_order: u16,
         scheme: CcittScheme,
         limits: &super::Limits,
+        stop: &'a dyn enough::Stop,
     ) -> crate::tiff::TiffResult<Self> {
         let (width, height) = dimensions;
 
@@ -516,8 +652,8 @@ impl Group3Reader {
         // Cast u64 -> usize via try_from (catches truncation on 32-bit) and
         // bound against `intermediate_buffer_size` so an attacker-controlled
         // strip byte count cannot trigger an unbounded allocation here.
-        let compressed_len_usize =
-            usize::try_from(compressed_length).map_err(|_| crate::tiff::TiffError::LimitsExceeded)?;
+        let compressed_len_usize = usize::try_from(compressed_length)
+            .map_err(|_| crate::tiff::TiffError::LimitsExceeded)?;
         if compressed_len_usize > limits.intermediate_buffer_size {
             return Err(crate::tiff::TiffError::LimitsExceeded);
         }
@@ -526,20 +662,24 @@ impl Group3Reader {
         let mut compressed = vec![0u8; compressed_len_usize];
         reader.take(compressed_length).read_exact(&mut compressed)?;
         if fill_order == 2 {
-            for b in &mut compressed {
-                *b = b.reverse_bits();
+            for block in compressed.chunks_mut(16384) {
+                stop.check()?;
+                block.iter_mut().for_each(|b| *b = b.reverse_bits());
             }
         }
 
         // The code tables peek a fixed number of bits, and `ByteReader::peek` returns `None`
         // when fewer remain, so a code in the last bits of the data would not decode. Two zero
         // bytes cover the widest peek; zero bits are EOL fill and complete no code.
-        let eol = Self::contains_eol(&compressed);
+        let eol =
+            matches!(scheme, CcittScheme::Group3 { .. }) && Self::contains_eol(&compressed, stop)?;
         compressed.extend_from_slice(&[0, 0]);
 
         // Create an owning bit reader (Vec consumed by into_iter, no borrow issues)
         let map_fn: fn(u8) -> Result<u8, std::convert::Infallible> = Ok;
         let bit_reader = CountingBitReader {
+            stop,
+            stopped: None,
             inner: fax34::ByteReader::new(compressed.into_iter().map(map_fn)).unwrap(),
             consumed: 0,
         };
@@ -585,23 +725,26 @@ impl Group3Reader {
     /// EOLs produces that many, so its absence means the writer left the EOLs out. libtiff
     /// finds the same when its EOL search reaches the end of the strip, and then decodes the
     /// strip again without EOLs.
-    fn contains_eol(data: &[u8]) -> bool {
+    fn contains_eol(data: &[u8], stop: &dyn enough::Stop) -> crate::tiff::TiffResult<bool> {
         let mut zeros = 0u32;
-        for &byte in data {
+        for (i, &byte) in data.iter().enumerate() {
+            if i.is_multiple_of(16384) {
+                stop.check()?;
+            }
             if byte == 0 {
                 zeros += 8;
             } else {
                 zeros += byte.leading_zeros();
                 if zeros >= 11 {
-                    return true;
+                    return Ok(true);
                 }
                 zeros = byte.trailing_zeros();
             }
             if zeros >= 11 {
-                return true;
+                return Ok(true);
             }
         }
-        false
+        Ok(false)
     }
 
     fn skip_to_byte_boundary(reader: &mut OwnedBitReader) {
@@ -727,7 +870,7 @@ impl Group3Reader {
 }
 
 #[cfg(feature = "fax")]
-impl Read for Group3Reader {
+impl Read for Group3Reader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.line_buf.position() as usize == self.line_buf.get_ref().len()
             && self.y < self.height
@@ -766,6 +909,9 @@ impl Read for Group3Reader {
                     }
                 }
             }
+            if let Some(reason) = self.reader.stopped {
+                return Err(crate::tiff::error::stopped_io(reason));
+            }
             self.y += 1;
 
             // Convert transitions to packed bilevel output
@@ -776,6 +922,12 @@ impl Read for Group3Reader {
 
             let pels = fax34::decoder::pels(&self.current, self.width);
             for (i, c) in pels.enumerate() {
+                if i.is_multiple_of(16384) {
+                    self.reader
+                        .stop
+                        .check()
+                        .map_err(crate::tiff::error::stopped_io)?;
+                }
                 if c == fax34::Color::Black {
                     buffer[i / 8] |= 1 << (7 - (i % 8));
                 }
@@ -876,22 +1028,24 @@ impl<R: Read> Read for YCbCrUpsamplingReader<R> {
 /// `ThunderDecode` does: each row restarts from a last pixel of 0, codes are runs of the last
 /// pixel, 2-bit or 3-bit deltas, or raw pixels, and a row that ends early or overflows its width
 /// is an error.
-pub struct ThunderScanReader {
+pub struct ThunderScanReader<'a> {
+    stop: &'a dyn enough::Stop,
     data: Vec<u8>,
     pos: usize,
     width: usize,
     row: io::Cursor<Vec<u8>>,
 }
 
-impl ThunderScanReader {
+impl<'a> ThunderScanReader<'a> {
     pub fn new<R: Read>(
         reader: R,
         compressed_length: u64,
         width: u32,
         limits: &super::Limits,
+        stop: &'a dyn enough::Stop,
     ) -> crate::tiff::TiffResult<Self> {
-        let len =
-            usize::try_from(compressed_length).map_err(|_| crate::tiff::TiffError::LimitsExceeded)?;
+        let len = usize::try_from(compressed_length)
+            .map_err(|_| crate::tiff::TiffError::LimitsExceeded)?;
         if len > limits.intermediate_buffer_size {
             return Err(crate::tiff::TiffError::LimitsExceeded);
         }
@@ -899,6 +1053,7 @@ impl ThunderScanReader {
         reader.take(compressed_length).read_exact(&mut data)?;
         Ok(Self {
             data,
+            stop,
             pos: 0,
             width: usize::try_from(width)?,
             row: io::Cursor::new(Vec::new()),
@@ -927,6 +1082,9 @@ impl ThunderScanReader {
                 }
             };
         while self.pos < self.data.len() && npixels < max {
+            if self.pos.is_multiple_of(4096) {
+                self.stop.check().map_err(crate::tiff::error::stopped_io)?;
+            }
             let n = u32::from(self.data[self.pos]);
             self.pos += 1;
             match n & 0xc0 {
@@ -995,7 +1153,7 @@ impl ThunderScanReader {
     }
 }
 
-impl Read for ThunderScanReader {
+impl Read for ThunderScanReader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.row.position() as usize == self.row.get_ref().len() {
             self.decode_row()?;
@@ -1016,6 +1174,7 @@ impl WebPReader {
         compressed_length: u64,
         samples: u16,
         limits: &super::Limits,
+        stop: &dyn enough::Stop,
     ) -> crate::tiff::TiffResult<Self> {
         use crate::tiff::TiffError;
 
@@ -1030,12 +1189,13 @@ impl WebPReader {
         reader
             .take(compressed_length)
             .read_to_end(&mut compressed)?;
-        let mut decoder =
-            zenwebp::WebPDecoder::new(&compressed).map_err(|e| match e.error() {
-                // Header-time parameter errors report the decoder's container limits.
-                zenwebp::DecodeError::InvalidParameter(_) => TiffError::LimitsExceeded,
-                _ => Self::decode_error(e),
-            })?;
+        let pulse = how_far::StopOnly::borrowed(stop);
+        let mut decoder = zenwebp::WebPDecoder::new(&compressed).map_err(|e| match e.error() {
+            // Header-time parameter errors report the decoder's container limits.
+            zenwebp::DecodeError::InvalidParameter(_) => TiffError::LimitsExceeded,
+            _ => Self::decode_error(e),
+        })?;
+        decoder.set_pulse(Some(&pulse));
         decoder
             .set_limits(zenwebp::Limits::none().max_memory(limits.intermediate_buffer_size as u64));
 
@@ -1086,10 +1246,15 @@ impl WebPReader {
         debug_assert_eq!(samples, 4);
         debug_assert_eq!(decoded_bpp, 3);
         let mut decoded = vec![0u8; decoded_bytes];
-        decoder.read_image(&mut decoded).map_err(Self::decode_error)?;
+        decoder
+            .read_image(&mut decoded)
+            .map_err(Self::decode_error)?;
 
         let mut data = vec![0u8; output_bytes];
         for i in 0..pixels {
+            if i % 8192 == 0 {
+                stop.check()?;
+            }
             data[i * 4] = decoded[i * 3];
             data[i * 4 + 1] = decoded[i * 3 + 1];
             data[i * 4 + 2] = decoded[i * 3 + 2];
@@ -1104,6 +1269,7 @@ impl WebPReader {
     fn decode_error(error: whereat::At<zenwebp::DecodeError>) -> crate::tiff::TiffError {
         use crate::tiff::TiffError;
         match error.error() {
+            zenwebp::DecodeError::Cancelled(reason) => TiffError::Stopped(*reason),
             zenwebp::DecodeError::ImageTooLarge | zenwebp::DecodeError::MemoryLimitExceeded => {
                 TiffError::LimitsExceeded
             }
@@ -1143,6 +1309,7 @@ mod test {
             1,
             CcittScheme::Group3 { options: 0 },
             &limits,
+            &enough::Unstoppable,
         );
         match result {
             Err(crate::tiff::TiffError::LimitsExceeded) => {}
@@ -1167,6 +1334,7 @@ mod test {
             1,
             CcittScheme::Group3 { options: 0 },
             &limits,
+            &enough::Unstoppable,
         );
         match result {
             Err(crate::tiff::TiffError::LimitsExceeded) => {}
@@ -1193,7 +1361,7 @@ mod test {
         let cursor = io::Cursor::new(bytes);
         // We just want to confirm the call shape; an invalid stream here
         // produces an InvalidData error from image-webp, not LimitsExceeded.
-        let _ = WebPReader::new(cursor, 64, 4, &limits);
+        let _ = WebPReader::new(cursor, 64, 4, &limits, &enough::Unstoppable);
     }
 
     #[test]

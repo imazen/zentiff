@@ -46,10 +46,27 @@ impl Compression for Deflate {
 }
 
 impl CompressionAlgorithm for Deflate {
-    fn write_to<W: Write>(&mut self, writer: &mut W, bytes: &[u8]) -> Result<u64, io::Error> {
-        let compressed = zenflate::zlib_compress(bytes, self.level).map_err(io::Error::other)?;
-        writer.write_all(&compressed)?;
-        Ok(compressed.len() as u64)
+    fn write_with_stop<W: Write>(
+        &mut self,
+        writer: &mut W,
+        bytes: &[u8],
+        stop: &dyn enough::Stop,
+    ) -> io::Result<u64> {
+        let pulse = how_far::StopOnly::borrowed(stop);
+        let mut compressed = bytemuck::allocation::try_zeroed_vec(
+            zenflate::Compressor::zlib_compress_bound(bytes.len()),
+        )
+        .map_err(|()| io::ErrorKind::OutOfMemory)?;
+        let n = zenflate::Compressor::new(self.level)
+            .zlib_compress_with_pulse(bytes, &mut compressed, &pulse)
+            .map_err(|error| match error {
+                zenflate::CompressionError::Stopped(reason) => {
+                    crate::tiff::error::stopped_io(reason)
+                }
+                other => io::Error::other(other),
+            })?;
+        writer.write_all(&compressed[..n])?;
+        Ok(n as u64)
     }
 }
 

@@ -25,8 +25,8 @@ safe_unaligned_simd 0.2.5
 spin 0.12.3
 syn 2.0.119
 syn 3.0.10
-thiserror 2.0.21
-thiserror-impl 2.0.21
+thiserror 2.0.23
+thiserror-impl 2.0.23
 tinyvec 1.13.3
 unicode-ident 1.0.27
 whereat 0.1.5

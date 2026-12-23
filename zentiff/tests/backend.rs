@@ -2,6 +2,7 @@
 
 include!("../src/backends.rs");
 
+mod codec_stop;
 #[path = "corpus_decode.rs"]
 mod corpus_decode;
 #[path = "extra_samples.rs"]
