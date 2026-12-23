@@ -475,7 +475,7 @@ pub fn encode_pages(
         ))
         .into());
     }
-    let mut buf = std::io::Cursor::new(Vec::new());
+    let mut buf = crate::encode::output::Output::default();
     if config.big_tiff {
         let encoder = tiff::encoder::TiffEncoder::new_big(&mut buf).map_err(tiff_error)?;
         write_pages(encoder, pages, config, stop)?;
@@ -488,7 +488,7 @@ pub fn encode_pages(
 }
 
 fn write_pages<K: tiff::encoder::TiffKind>(
-    mut encoder: tiff::encoder::TiffEncoder<&mut std::io::Cursor<Vec<u8>>, K>,
+    mut encoder: tiff::encoder::TiffEncoder<&mut crate::encode::output::Output, K>,
     pages: impl Iterator<Item = Result<ImageOutput, Cause>>,
     config: &crate::TiffEncodeConfig,
     stop: &dyn Stop,
@@ -507,28 +507,13 @@ fn write_pages<K: tiff::encoder::TiffKind>(
         metadata.orientation = facts.orientation.unwrap_or_default();
         encoder = page.with_pixels(|view| {
             let mut encoder = encoder.with_predictor(config.effective_predictor(view.format()));
-            let format = view.format();
-            if !format.layout().packing().is_full() {
-                return Err(at!(TiffError::UnsupportedFeature(
-                    "TIFF page requires full-width samples".into()
-                ))
-                .into());
-            }
+            crate::encode::validate_format(view.format())?;
             let meta = crate::codec::lower_metadata(
                 Some(&metadata),
                 &zencodec::encode::EncodePolicy::none(),
                 &view,
             )?;
-            let data = crate::encode::encode_bytes(&view, stop)?;
-            stop.check().map_err(at_stop)?;
-            crate::encode::write_image_with_meta(
-                &mut encoder,
-                view.width(),
-                view.height(),
-                format,
-                &data,
-                &meta,
-            )?;
+            crate::encode::write_image_with_meta(&mut encoder, &view, config, stop, &meta)?;
             Ok::<_, Cause>(encoder)
         })??;
     }

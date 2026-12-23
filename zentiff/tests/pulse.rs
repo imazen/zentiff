@@ -6,14 +6,12 @@
 //!   after image-tiff decodes a page, the polls inside zenjpeg while it decodes
 //!   a JPEG page, and the poll after the encoder gathers its pixels.
 //! - Every arm polls at the same checkpoints.
-//! - Strip and tile pages poll only between native calls: image-tiff decodes and
-//!   writes without polling, so a page of 64 times the pixels polls exactly as
-//!   often, and a stop raised inside image-tiff is seen once it returns. JPEG
-//!   pages are also interrupted inside a native call: zentiff polls before each
-//!   JPEG chunk, and zenjpeg polls inside each chunk's decode.
+//! - Larger pages must provide extra cancellation opportunities while reading
+//!   and writing strips. JPEG also checks during the inner decode.
 //! - An unstopped pulse leaves the output byte-identical to the native API's.
 #![cfg(feature = "zencodec")]
 
+#[cfg(feature = "jpeg")]
 use crate::tiff;
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -30,14 +28,6 @@ use zencodec::{CodecErrorExt as _, ErrorCategory};
 use zenpixels::{PixelBuf, PixelFormat, PixelView};
 use zentiff::codec::{TiffDecoderCodecConfig, TiffEncoderCodecConfig};
 use zentiff::{TiffDecodeConfig, TiffEncodeConfig};
-
-/// Polls a strip-page decode makes, both between native calls: when it starts,
-/// and once image-tiff has decoded the page, before its samples are converted.
-const DECODE_CHECKPOINTS: usize = 2;
-
-/// Polls an encode makes, both between native calls: when it starts, and once
-/// the pixels are gathered, before image-tiff compresses and writes them.
-const ENCODE_CHECKPOINTS: usize = 2;
 
 fn rgb8(w: u32, h: u32) -> PixelBuf {
     let data = (0..w * h * 3).map(|i| (i * 7 % 251) as u8).collect();
@@ -205,62 +195,119 @@ fn a_stopped_job_decodes_and_encodes_nothing() {
 fn every_poll_keeps_a_one_shot_stop() {
     let pixels = rgb8(64, 48);
     let tiff = native_tiff(&pixels);
-    let timed_out = Err(ErrorCategory::Stopped(StopReason::TimedOut));
     for arm in ARMS {
-        let unstopped = AtPoll::new(usize::MAX, StopReason::TimedOut);
-        decode(&tiff, arm, unstopped.clone()).expect("an unstopped decode");
-        assert_eq!(
-            unstopped.polls(),
-            DECODE_CHECKPOINTS,
-            "decode {arm:?} polls"
-        );
-        for at in 0..DECODE_CHECKPOINTS {
-            assert_eq!(
-                decode(&tiff, arm, AtPoll::new(at, StopReason::TimedOut)).map(|_| ()),
-                timed_out,
-                "decode {arm:?} poll {at} of {DECODE_CHECKPOINTS}"
-            );
-        }
-        let unstopped = AtPoll::new(usize::MAX, StopReason::TimedOut);
-        encode(pixels.as_view(), arm, unstopped.clone()).expect("an unstopped encode");
-        assert_eq!(
-            unstopped.polls(),
-            ENCODE_CHECKPOINTS,
-            "encode {arm:?} polls"
-        );
-        for at in 0..ENCODE_CHECKPOINTS {
-            assert_eq!(
-                encode(pixels.as_view(), arm, AtPoll::new(at, StopReason::TimedOut)).map(|_| ()),
-                timed_out,
-                "encode {arm:?} poll {at} of {ENCODE_CHECKPOINTS}"
-            );
+        let dec = AtPoll::new(usize::MAX, StopReason::TimedOut);
+        decode(&tiff, arm, dec.clone()).unwrap();
+        let enc = AtPoll::new(usize::MAX, StopReason::TimedOut);
+        encode(pixels.as_view(), arm, enc.clone()).unwrap();
+        assert!(dec.polls() >= 2 && enc.polls() >= 2);
+        for reason in [StopReason::TimedOut, StopReason::Cancelled] {
+            let stopped = Err(ErrorCategory::Stopped(reason));
+            for at in 0..dec.polls() {
+                assert_eq!(
+                    decode(&tiff, arm, AtPoll::new(at, reason)).map(|_| ()),
+                    stopped,
+                    "decode {arm:?} poll {at} of {}",
+                    dec.polls()
+                );
+            }
+            for at in 0..enc.polls() {
+                assert_eq!(
+                    encode(pixels.as_view(), arm, AtPoll::new(at, reason)).map(|_| ()),
+                    stopped,
+                    "encode {arm:?} poll {at} of {}",
+                    enc.polls()
+                );
+            }
         }
     }
 }
 
 #[test]
-fn strip_pages_poll_only_between_native_calls() {
+fn larger_strip_pages_add_checkpoints_in_every_arm() {
+    let mut previous = None;
     for arm in ARMS {
         let mut polls = Vec::new();
         for (w, h) in [(64, 48), (512, 384)] {
             let pixels = rgb8(w, h);
             let tiff = native_tiff(&pixels);
             let decoded = AtPoll::new(usize::MAX, StopReason::TimedOut);
-            decode(&tiff, arm, decoded.clone()).expect("an unstopped decode");
+            decode(&tiff, arm, decoded.clone()).unwrap();
             let encoded = AtPoll::new(usize::MAX, StopReason::TimedOut);
-            encode(pixels.as_view(), arm, encoded.clone()).expect("an unstopped encode");
-            println!(
-                "{arm:?} {w}x{h}: decode {} polls, encode {} polls",
-                decoded.polls(),
-                encoded.polls()
-            );
+            encode(pixels.as_view(), arm, encoded.clone()).unwrap();
             polls.push((decoded.polls(), encoded.polls()));
         }
-        assert_eq!(
-            polls,
-            vec![(DECODE_CHECKPOINTS, ENCODE_CHECKPOINTS); 2],
-            "{arm:?} polls at 64x48 and 512x384"
+        assert!(polls[0].0 >= 2 && polls[0].1 >= 2);
+        assert!(
+            polls[1].0 > polls[0].0 && polls[1].1 > polls[0].1,
+            "{arm:?} {polls:?}"
         );
+        if let Some(other) = previous {
+            assert_eq!(polls, other);
+        }
+        previous = Some(polls);
+    }
+}
+
+#[test]
+fn probe_and_output_info_obey_job_limits_and_cancellation() {
+    use zencodec::{
+        ResourceLimits,
+        errors::{LimitKind, ResourceError},
+    };
+    let data = native_tiff(&rgb8(64, 48));
+    let job = TiffDecoderCodecConfig::new()
+        .job()
+        .with_limits(ResourceLimits::none().with_max_input_bytes(data.len() as u64 - 1));
+    let limit = ErrorCategory::Resource(ResourceError::Limits(LimitKind::InputSize));
+    assert_eq!(job.probe(&data).unwrap_err().category(), limit);
+    assert_eq!(job.output_info(&data).unwrap_err().category(), limit);
+    for reason in [StopReason::Cancelled, StopReason::TimedOut] {
+        for at in [0, 1] {
+            let job = || {
+                TiffDecoderCodecConfig::new()
+                    .job()
+                    .with_pulse(SharedPulse::new(StopOnly::new(AtPoll::new(at, reason))))
+            };
+            assert_eq!(
+                job().probe(&data).unwrap_err().category(),
+                ErrorCategory::Stopped(reason)
+            );
+            assert_eq!(
+                job().output_info(&data).unwrap_err().category(),
+                ErrorCategory::Stopped(reason)
+            );
+        }
+    }
+}
+
+#[test]
+fn orientation_checks_preserve_stop_reasons() {
+    let pixels = rgb8(257, 129).with_orientation(zenpixels::Orientation::Rotate90);
+    let data = native_tiff(&pixels);
+    let bake = |stop| {
+        TiffDecoderCodecConfig::new()
+            .job()
+            .with_orientation(zencodec::OrientationHint::Correct)
+            .with_pulse(SharedPulse::new(StopOnly::new(stop)))
+            .decoder(Cow::Borrowed(&data), &[])
+            .and_then(|decoder| decoder.decode())
+            .map_err(|e| e.category())
+    };
+    let before = AtPoll::new(usize::MAX, StopReason::TimedOut);
+    decode(&data, Arm::Quiet, before.clone()).unwrap();
+    let total = AtPoll::new(usize::MAX, StopReason::TimedOut);
+    let result = bake(total.clone()).unwrap();
+    assert_eq!((result.width(), result.height()), (129, 257));
+    // Require checks inside the transform in addition to the final check.
+    assert!(total.polls() > before.polls() + 1);
+    for at in before.polls()..total.polls() {
+        for reason in [StopReason::TimedOut, StopReason::Cancelled] {
+            assert_eq!(
+                bake(AtPoll::new(at, reason)).map(|_| ()),
+                Err(ErrorCategory::Stopped(reason))
+            );
+        }
     }
 }
 
@@ -356,7 +403,7 @@ mod jpeg_pages {
     fn zenjpeg_polls_inside_each_jpeg_chunk() {
         for (name, size, libtiff) in FILES {
             let data = file(name);
-            let between = DECODE_CHECKPOINTS + chunks(&data);
+            let between = 2 + chunks(&data);
             for arm in ARMS {
                 let total = polls(&data, arm, size, libtiff);
                 println!(

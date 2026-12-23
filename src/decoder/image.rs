@@ -1312,7 +1312,9 @@ impl Image {
         layout: &ReadoutLayout,
         chunk_index: u32,
         scratch: &mut Vec<u8>,
+        stop: &dyn enough::Stop,
     ) -> TiffResult<()> {
+        stop.check()?;
         let ValueReader {
             reader,
             bigtiff: _,
@@ -1674,6 +1676,7 @@ impl Image {
             let mut packed = vec![0u8; chunk_row_bytes];
 
             for row in buf.chunks_mut(layout.row_stride).take(data_dims.1 as usize) {
+                stop.check()?;
                 reader.read_exact(&mut packed)?;
 
                 let out_row = &mut row[..data_row_bytes];
@@ -1717,9 +1720,13 @@ impl Image {
         } else if is_output_chunk_rows && is_all_bits {
             // Here we can read directly into the output buffer itself.
             let tile = &mut buf[..chunk_row_bytes * data_dims.1 as usize];
-            reader.read_exact(tile)?;
+            for block in tile.chunks_mut(128 * 1024) {
+                stop.check()?;
+                reader.read_exact(block)?;
+            }
 
             for row in tile.chunks_mut(chunk_row_bytes) {
+                stop.check()?;
                 super::fix_endianness_and_predict(
                     row,
                     color_type.bit_depth(),
@@ -1751,6 +1758,7 @@ impl Image {
             // this case is handled specially when needed.
             let mut encoded = vec![0u8; chunk_row_bytes];
             for row in buf.chunks_mut(layout.row_stride).take(data_dims.1 as usize) {
+                stop.check()?;
                 reader.read_exact(&mut encoded)?;
 
                 let row = &mut row[..data_row_bytes];
@@ -1781,6 +1789,7 @@ impl Image {
         } else if is_all_bits {
             // We read row-by-row but each row fits in its output buffer.
             for row in buf.chunks_mut(layout.row_stride).take(data_dims.1 as usize) {
+                stop.check()?;
                 let row = &mut row[..data_row_bytes];
                 let used = data_row_bytes.min(chunk_row_bytes);
 
@@ -1845,6 +1854,7 @@ impl Image {
             let photo_range = photometric_bit_end / 8..bits_per_pixel / 8;
             let mut encoded = vec![0u8; chunk_row_bytes];
             for row in buf.chunks_mut(layout.row_stride).take(data_dims.1 as usize) {
+                stop.check()?;
                 // Clip to the chunk's data width: border chunks are stored at the full chunk
                 // width, and writing their horizontal padding would spill into the following
                 // output row (and predict/invert would run past the chunk's own columns).

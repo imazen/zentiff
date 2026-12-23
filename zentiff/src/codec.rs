@@ -83,7 +83,8 @@ static TIFF_ENCODE_CAPS: EncodeCapabilities = EncodeCapabilities::new()
     .with_icc(true)
     .with_exif(true)
     .with_xmp(true)
-    .with_enforces_max_pixels(true);
+    .with_enforces_max_pixels(true)
+    .with_enforces_max_memory(true);
 
 static TIFF_DECODE_CAPS: DecodeCapabilities = DecodeCapabilities::new()
     .with_incremental(true)
@@ -309,14 +310,9 @@ impl zencodec::encode::EncoderConfig for TiffEncoderCodecConfig {
 
     /// Uncalibrated structural estimate (no heaptrack model yet).
     ///
-    /// TIFF encode is single-threaded: it buffers the full input image, emits an
-    /// output buffer (~input bytes for uncompressed; smaller for deflate/lzw/
-    /// packbits), plus a small (~1 MB) per-strip predictor/compress scratch.
-    /// When LZW compression is selected, the underlying LZW stream encoder
-    /// allocates an additional 16 MiB output scratch buffer per strip (one live
-    /// at a time). Peak is therefore roughly `input + output + scratch` plus
-    /// `LZW_STREAM_SCRATCH` for LZW. The throughput constant is a rough
-    /// structural guess, not a measured model.
+    /// TIFF encode holds the input and output plus one strip, prediction
+    /// and compressor workspace. LZW uses at most 64 KiB of stream output
+    /// scratch in addition to its dictionary. Throughput is uncalibrated.
     fn estimate_encode_resources(
         &self,
         image: &zencodec::estimate::ImageCharacteristics,
@@ -324,9 +320,7 @@ impl zencodec::encode::EncoderConfig for TiffEncoderCodecConfig {
     ) -> zencodec::estimate::ResourceEstimate {
         use zencodec::estimate::{ResourceEstimate, ThreadingInformation};
 
-        // The LZW writer opens a weezl stream with a 16 MiB output scratch
-        // buffer for each strip. One such buffer lives at a time.
-        const LZW_STREAM_SCRATCH: u64 = 16 << 20;
+        const LZW_STREAM_SCRATCH: u64 = crate::tiff::encoder::LZW_STREAM_BUFFER as u64;
 
         let input = image.uncompressed_frame_bytes();
         let scratch = 1u64 << 20;
@@ -336,13 +330,13 @@ impl zencodec::encode::EncoderConfig for TiffEncoderCodecConfig {
             .resolved_config(image, |_| {})
             .map(|cfg| cfg.compression)
             .unwrap_or(self.inner.compression);
-        let lzw_scratch = if compression == crate::Compression::Lzw {
-            LZW_STREAM_SCRATCH
-        } else {
-            0
+        let codec_scratch = match compression {
+            crate::Compression::Lzw => LZW_STREAM_SCRATCH,
+            crate::Compression::Deflate => 4 << 20,
+            _ => 0,
         };
-        let typ = base.saturating_add(lzw_scratch);
-        let peak_max = base.saturating_mul(2).saturating_add(lzw_scratch);
+        let typ = base.saturating_add(codec_scratch);
+        let peak_max = base.saturating_mul(2).saturating_add(codec_scratch);
         // ~200 Mpix/s rough (uncalibrated, structural)
         let time_ms = (image.pixels() as f64 / 200_000.0) as f32;
         ResourceEstimate::new(typ, time_ms as u64)
@@ -475,59 +469,6 @@ pub struct TiffCodecEncoder {
     policy: EncodePolicy,
 }
 
-impl TiffCodecEncoder {
-    /// Enforce the configured [`ResourceLimits`] against the pixels to encode.
-    ///
-    /// Uses the typed [`zencodec::LimitExceeded`] (rather than a stringified
-    /// message) so the specific [`LimitKind`](zencodec::errors::LimitKind) survives into
-    /// the error's [`ErrorCategory`](zencodec::ErrorCategory) — this helper lives
-    /// in the `zencodec`-gated `codec` module, so the typed cause is always
-    /// available here (contrast the native, zencodec-independent decode core's
-    /// coarser `TiffError::LimitExceeded(String)`).
-    fn check_limits(&self, pixels: &PixelView<'_>) -> Result<(), At<TiffError>> {
-        if let Some(ref limits) = self.limits {
-            let width = pixels.width();
-            let height = pixels.height();
-            let pixel_count = width as u64 * height as u64;
-            if let Some(max_px) = limits.max_pixels
-                && pixel_count > max_px
-            {
-                return Err(at!(TiffError::from(zencodec::LimitExceeded::Pixels {
-                    actual: pixel_count,
-                    max: max_px,
-                })));
-            }
-            if let Some(max_w) = limits.max_width
-                && width > max_w
-            {
-                return Err(at!(TiffError::from(zencodec::LimitExceeded::Width {
-                    actual: width,
-                    max: max_w,
-                })));
-            }
-            if let Some(max_h) = limits.max_height
-                && height > max_h
-            {
-                return Err(at!(TiffError::from(zencodec::LimitExceeded::Height {
-                    actual: height,
-                    max: max_h,
-                })));
-            }
-            if let Some(max_mem) = limits.max_memory_bytes {
-                let bpp = pixels.format().layout().bytes_per_pixel() as u64;
-                let estimated = pixel_count.saturating_mul(bpp);
-                if estimated > max_mem {
-                    return Err(at!(TiffError::from(zencodec::LimitExceeded::Memory {
-                        actual: estimated,
-                        max: max_mem,
-                    })));
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
 impl zencodec::encode::Encoder for TiffCodecEncoder {
     type Error = At<CodecError>;
 
@@ -538,7 +479,39 @@ impl zencodec::encode::Encoder for TiffCodecEncoder {
     fn encode(self, pixels: PixelView<'_>) -> Result<EncodeOutput, At<CodecError>> {
         let stop: &dyn Stop = &self.pulse;
 
-        self.check_limits(&pixels).map_err(CodecError::of)?;
+        stop.check()
+            .map_err(|e| CodecError::of(at!(TiffError::from(e))))?;
+        if let Some(limits) = &self.limits {
+            limits
+                .check_dimensions(pixels.width(), pixels.height())
+                .map_err(|e| CodecError::of(at!(TiffError::from(e))))?;
+        }
+        let image =
+            ImageCharacteristics::new(pixels.width(), pixels.height(), pixels.format().clone());
+        let config = self
+            .config
+            .resolved_config(&image, |_| {})
+            .map_err(|err| CodecError::of(at!(err)))?;
+        crate::encode::validate_format(pixels.format()).map_err(CodecError::of)?;
+        let mut working = crate::encode::working_bytes(&config, &pixels);
+        // Lowering makes owned copies. EXIF also needs decomposed entries.
+        let meta = self.metadata.as_ref();
+        for bytes in [
+            crate::encode::active_icc(pixels.format())
+                .or_else(|| meta.and_then(|m| m.icc_profile.as_ref())),
+            meta.and_then(|m| m.xmp.as_ref()),
+            meta.and_then(|m| m.exif.as_ref()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            working = working.saturating_add((bytes.len() as u64).saturating_mul(2));
+        }
+        if let Some(limits) = &self.limits {
+            limits
+                .check_memory(working)
+                .map_err(|e| CodecError::of(at!(TiffError::from(e))))?;
+        }
 
         let encode_meta = lower_metadata(self.metadata.as_ref(), &self.policy, &pixels)
             .map_err(CodecError::of)?;
@@ -553,19 +526,9 @@ impl zencodec::encode::Encoder for TiffCodecEncoder {
             ))));
         }
 
-        let image =
-            ImageCharacteristics::new(pixels.width(), pixels.height(), pixels.format().clone());
-        let config = self
-            .config
-            .resolved_config(&image, |_| {})
-            .map_err(|err| CodecError::of(at!(err)))?;
-        let encoded = crate::encode::encode_with_meta(&pixels, &config, &encode_meta, stop)
+        let buffer = crate::encode::output::Output::limited(self.limits, working);
+        let encoded = crate::encode::encode_with_meta(&pixels, &config, &encode_meta, stop, buffer)
             .map_err(CodecError::of)?;
-        if let Some(limits) = self.limits {
-            limits
-                .check_output_size(encoded.len() as u64)
-                .map_err(|e| CodecError::of(at!(TiffError::from(e))))?;
-        }
         Ok(EncodeOutput::new(encoded, ImageFormat::Tiff))
     }
 }
@@ -812,7 +775,6 @@ impl zencodec::decode::DecoderConfig for TiffDecoderCodecConfig {
             config: self,
             pulse: zencodec::SharedPulse::default(),
             limits: None,
-            max_input_bytes: None,
             policy: None,
             orientation: OrientationHint::Preserve,
         }
@@ -826,7 +788,6 @@ pub struct TiffDecodeJob {
     config: TiffDecoderCodecConfig,
     pulse: zencodec::SharedPulse,
     limits: Option<ResourceLimits>,
-    max_input_bytes: Option<u64>,
     policy: Option<DecodePolicy>,
     /// How to resolve the stored EXIF [`Orientation`] tag (tag 274) during
     /// decode. Default [`OrientationHint::Preserve`] — pixels stay in stored
@@ -836,6 +797,21 @@ pub struct TiffDecodeJob {
 }
 
 impl TiffDecodeJob {
+    fn check_input(&self, data: &[u8]) -> Result<(), At<CodecError>> {
+        if let Some(limits) = &self.limits {
+            limits
+                .check_input_size(data.len() as u64)
+                .map_err(|e| CodecError::of(at!(TiffError::from(e))))?;
+        }
+        Ok(())
+    }
+
+    fn inspect(&self, data: &[u8]) -> Result<TiffInfo, At<CodecError>> {
+        self.check_input(data)?;
+        crate::decode::probe_with_config(data, &self.effective_decode_config(), &self.pulse)
+            .map_err(CodecError::of)
+    }
+
     /// Build a `TiffDecodeConfig` that merges zencodec `ResourceLimits` with
     /// the base config's limits, preferring the per-job limits.
     fn effective_decode_config(&self) -> TiffDecodeConfig {
@@ -889,7 +865,6 @@ impl<'a> zencodec::decode::DecodeJob<'a> for TiffDecodeJob {
     }
 
     fn with_limits(mut self, limits: ResourceLimits) -> Self {
-        self.max_input_bytes = limits.max_input_bytes;
         self.limits = Some(limits);
         self
     }
@@ -925,17 +900,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for TiffDecodeJob {
         let stop: &dyn Stop = &self.pulse;
         stop.check()
             .map_err(|e| CodecError::of(at!(TiffError::from(e))))?;
-        // The same input-size limit `decoder()` enforces.
-        if let Some(max) = self.max_input_bytes
-            && data.len() as u64 > max
-        {
-            return Err(CodecError::of(at!(TiffError::from(
-                zencodec::LimitExceeded::InputSize {
-                    actual: data.len() as u64,
-                    max,
-                }
-            ))));
-        }
+        self.check_input(data)?;
         let policy = self.policy.as_ref();
         let limits = crate::decode::derive_tiff_limits(&self.effective_decode_config());
         let surf = crate::inventory::Surfaced {
@@ -960,7 +925,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for TiffDecodeJob {
     }
 
     fn probe(&self, data: &[u8]) -> Result<ImageInfo, At<CodecError>> {
-        let tiff_info = crate::probe(data).map_err(CodecError::of)?;
+        let tiff_info = self.inspect(data)?;
         let mut info = tiff_info_to_image_info(&tiff_info);
         // Report consistently with what `decode()` produces under this hint.
         // `Preserve` (default) keeps the stored dims + intrinsic EXIF tag that
@@ -972,7 +937,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for TiffDecodeJob {
     }
 
     fn output_info(&self, data: &[u8]) -> Result<OutputInfo, At<CodecError>> {
-        let tiff_info = crate::probe(data).map_err(CodecError::of)?;
+        let tiff_info = self.inspect(data)?;
         let native_format =
             crate::decode::descriptor_for_info(&tiff_info, self.config.inner.native_samples)
                 .map_err(CodecError::of)?;
@@ -998,16 +963,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for TiffDecodeJob {
         data: Cow<'a, [u8]>,
         _preferred: &[PixelFormat],
     ) -> Result<TiffCodecDecoder<'a>, At<CodecError>> {
-        if let Some(max) = self.max_input_bytes
-            && data.len() as u64 > max
-        {
-            return Err(CodecError::of(at!(TiffError::from(
-                zencodec::LimitExceeded::InputSize {
-                    actual: data.len() as u64,
-                    max,
-                }
-            ))));
-        }
+        self.check_input(&data)?;
         let decode_config = self.effective_decode_config();
         Ok(TiffCodecDecoder {
             config: self.config,
@@ -1111,7 +1067,7 @@ impl TiffCodecDecoder<'_> {
         // `Preserve` (default) returns the decoded output unchanged: stored
         // pixels + stored dims + intrinsic EXIF tag. A bake hint physically
         // rotates the buffer and rewrites the reported dims/tag to match.
-        let output = apply_orientation_to_output(decoded, self.orientation)?;
+        let output = apply_orientation_to_output(decoded, self.orientation, &self.pulse)?;
         if self.orientation.bakes() {
             stop.check().map_err(|e| at!(TiffError::from(e)))?;
         }
@@ -1262,6 +1218,7 @@ fn resolve_orientation(hint: OrientationHint, intrinsic: Orientation) -> Orienta
 fn apply_orientation_to_output(
     output: DecodeOutput,
     hint: OrientationHint,
+    pulse: &zencodec::SharedPulse,
 ) -> crate::Result<DecodeOutput> {
     if !hint.bakes() {
         return Ok(output);
@@ -1271,18 +1228,23 @@ fn apply_orientation_to_output(
     let baked = if resolved.is_identity() {
         buf.with_orientation(Orientation::Identity)
     } else {
-        let mut oriented = zenpixels_convert::orient::apply_orientation(&buf.as_view(), resolved)
-            .map_err(|err| {
-                err.map_error(|error| match error {
-                    zenpixels_convert::ConvertError::AllocationFailed => {
-                        TiffError::LimitExceeded("TIFF orientation allocation failed".into())
-                    }
-                    error => {
-                        TiffError::Decode(alloc::format!("could not orient decoded TIFF: {error}"))
-                    }
-                })
-            })?
-            .with_origin(buf.origin().clone());
+        let mut oriented = zenpixels_convert::orient::apply_orientation_with_pulse(
+            &buf.as_view(),
+            resolved,
+            Some(&zencodec::how_far::StopOnly::new(pulse.clone())),
+        )
+        .map_err(|err| {
+            err.map_error(|error| match error {
+                zenpixels_convert::ConvertError::Cancelled(reason) => TiffError::Stopped(reason),
+                zenpixels_convert::ConvertError::AllocationFailed => {
+                    TiffError::LimitExceeded("TIFF orientation allocation failed".into())
+                }
+                error => {
+                    TiffError::Decode(alloc::format!("could not orient decoded TIFF: {error}"))
+                }
+            })
+        })?
+        .with_origin(buf.origin().clone());
         oriented.assume_claims(buf.attached_claims());
         oriented
     };
@@ -1536,14 +1498,18 @@ mod tests {
         )
         .estimate_encode_resources(&image, &compute);
 
-        const LZW_STREAM_SCRATCH: u64 = 16 << 20;
-        assert!(
-            lzw.peak_memory_bytes_est().unwrap()
-                >= uncompressed.peak_memory_bytes_est().unwrap() + LZW_STREAM_SCRATCH
+        const LZW_STREAM_SCRATCH: u64 = 64 << 10;
+        assert_eq!(
+            crate::tiff::encoder::LZW_STREAM_BUFFER as u64,
+            LZW_STREAM_SCRATCH
         );
-        assert!(
-            lzw.peak_memory_bytes_max().unwrap()
-                >= uncompressed.peak_memory_bytes_max().unwrap() + LZW_STREAM_SCRATCH
+        assert_eq!(
+            lzw.peak_memory_bytes_est().unwrap(),
+            uncompressed.peak_memory_bytes_est().unwrap() + LZW_STREAM_SCRATCH
+        );
+        assert_eq!(
+            lzw.peak_memory_bytes_max().unwrap(),
+            uncompressed.peak_memory_bytes_max().unwrap() + LZW_STREAM_SCRATCH
         );
         assert_eq!(
             packbits.peak_memory_bytes_est(),

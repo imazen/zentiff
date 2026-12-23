@@ -11,6 +11,9 @@ use whereat::{ResultAtExt, at};
 use zenpixels::{AlphaMode, ChannelOrder, Orientation, PixelFormat, PixelView, SampleType};
 
 use crate::error::{Result, TiffError};
+pub(crate) mod output;
+mod packed;
+use output::Output;
 
 /// Lowered, format-agnostic metadata to embed in the encoded TIFF.
 ///
@@ -154,7 +157,7 @@ impl TiffEncodeConfig {
     }
 
     pub(crate) fn effective_predictor(&self, desc: &PixelFormat) -> tiff::encoder::Predictor {
-        if !self.compression.supports_prediction() {
+        if !self.compression.supports_prediction() || !desc.layout().packing().is_full() {
             return tiff::encoder::Predictor::None;
         }
         effective_predictor(desc, self.predictor.to_tiff())
@@ -383,12 +386,13 @@ fn effective_predictor(
 ///
 /// Supports Gray, RGB and CMYK with optional alpha in full-width
 /// unsigned and signed 8/16/32/64-bit or IEEE 16/32/64-bit samples.
+/// Right-aligned unsigned 1–7, 9–15 and 17–31 bit samples are packed
+/// at their declared depth. Convert narrow-range signals before encoding.
 ///
 /// An active ICC profile and pending orientation are embedded without rotating
 /// the raster. Opaque alpha is written at full opacity.
-/// The `cancel` signal is checked before encoding and again once the pixels
-/// are gathered, before image-tiff compresses and writes them in one call; pass
-/// `&Unstoppable` when cancellation is not needed.
+/// The encoder checks `cancel` before encoding, at each strip and after
+/// finishing the directory. Pass `&Unstoppable` to disable cancellation.
 #[track_caller]
 pub fn encode(
     pixels: &PixelView<'_>,
@@ -399,6 +403,7 @@ pub fn encode(
         pixels,
         config,
         cancel,
+        Output::default(),
         #[cfg(feature = "zencodec")]
         None,
     )
@@ -416,34 +421,25 @@ pub(crate) fn encode_with_meta(
     config: &TiffEncodeConfig,
     meta: &TiffEncodeMeta,
     cancel: &dyn Stop,
+    output: Output,
 ) -> Result<Vec<u8>> {
-    encode_impl(pixels, config, cancel, Some(meta))
+    encode_impl(pixels, config, cancel, output, Some(meta))
 }
 
 fn encode_impl(
     pixels: &PixelView<'_>,
     config: &TiffEncodeConfig,
     cancel: &dyn Stop,
+    mut buf: Output,
     #[cfg(feature = "zencodec")] meta: Option<&TiffEncodeMeta>,
 ) -> Result<Vec<u8>> {
     cancel.check().map_err(|e| at!(TiffError::from(e)))?;
 
     let desc = pixels.format();
-    if !desc.layout().packing().is_full() {
-        return Err(at!(TiffError::InvalidInput(
-            "TIFF encoding requires full-width samples".into()
-        )));
-    }
-    let width = pixels.width();
-    let height = pixels.height();
-    let data = encode_bytes(pixels, cancel)?;
+    validate_format(desc)?;
 
     let compression = config.compression.to_tiff()?;
     let predictor = config.effective_predictor(desc);
-    // image-tiff compresses and writes the whole image in one call.
-    cancel.check().map_err(|e| at!(TiffError::from(e)))?;
-
-    let mut buf = std::io::Cursor::new(Vec::new());
     macro_rules! write_page {
         ($encoder:expr) => {{
             let mut enc = $encoder
@@ -451,10 +447,10 @@ fn encode_impl(
                 .with_predictor(predictor);
             #[cfg(feature = "zencodec")]
             if let Some(meta) = meta {
-                write_image_with_meta(&mut enc, width, height, desc, &data, meta).at()?;
+                write_image_with_meta(&mut enc, pixels, config, cancel, meta).at()?;
                 return Ok(buf.into_inner());
             }
-            write_image(&mut enc, width, height, desc, &data, |dir| {
+            write_image(&mut enc, pixels, config, cancel, |dir| {
                 write_orientation(dir, pixels.orientation())?;
                 if let Some(profile) = active_icc(desc) {
                     write_icc_profile(dir, profile)?;
@@ -478,9 +474,65 @@ fn encode_impl(
     Ok(buf.into_inner())
 }
 
+pub(crate) fn validate_format(desc: &PixelFormat) -> Result<()> {
+    if desc.range() == Some(zenpixels::SignalRange::Narrow) {
+        return Err(at!(TiffError::UnsupportedFeature(
+            "narrow-range samples must be converted before TIFF encoding".into()
+        )));
+    }
+    let layout = desc.layout();
+    if !layout.packing().is_full()
+        && !(matches!(layout.packing(), zenpixels::BitPacking::Lsb { .. })
+            && matches!(
+                (layout.sample(), layout.effective_bits()),
+                (SampleType::U8, 1..=7) | (SampleType::U16, 9..=15) | (SampleType::U32, 17..=31)
+            ))
+    {
+        return Err(at!(TiffError::InvalidInput(
+            "TIFF requires full-width samples or native right-aligned packing".into()
+        )));
+    }
+    Ok(())
+}
+
+// Target bounded work per strip. A row is the smallest independent unit.
+pub(crate) fn strip_rows(config: &TiffEncodeConfig, row_bytes: u64, height: u32) -> u32 {
+    if config.compression == Compression::PackBits {
+        return 1;
+    }
+    ((128 * 1024 / row_bytes.max(1)) as u32).min(height).max(1)
+}
+
+/// Estimate simultaneous storage before the output buffer starts growing.
+/// Include input, strip gather/alignment, prediction, offset/count tables
+/// and the active compressor. Only one strip is live at a time.
+#[cfg(feature = "zencodec")]
+pub(crate) fn working_bytes(config: &TiffEncodeConfig, pixels: &PixelView<'_>) -> u64 {
+    let row = pixels.row_bytes() as u64;
+    let rows = strip_rows(config, row, pixels.height());
+    let strips = u64::from(pixels.height().div_ceil(rows));
+    let strip = row.saturating_mul(u64::from(rows));
+    let scratch = match config.compression {
+        Compression::Lzw => {
+            // Streaming output plus a growing 12-bit dictionary.
+            strip.clamp(256, tiff::encoder::LZW_STREAM_BUFFER as u64)
+                + (8 << 10)
+                + strip.min(4096) * 192
+        }
+        Compression::Deflate => (4u64 << 20).saturating_add(strip.saturating_mul(2)),
+        Compression::PackBits => strip.saturating_mul(2),
+        Compression::Uncompressed => 0,
+    };
+    row.saturating_mul(u64::from(pixels.height()))
+        .saturating_add(strip.saturating_mul(3))
+        .saturating_add(strips.saturating_mul(64))
+        .saturating_add(8 << 10)
+        .saturating_add(scratch)
+}
+
 // Opaque describes the signal, but only an all_opaque claim guarantees the
 // stored alpha samples are canonical. TIFF readers will use those samples.
-pub(crate) fn encode_bytes<'a>(
+fn encode_bytes<'a>(
     pixels: &PixelView<'a>,
     cancel: &dyn Stop,
 ) -> Result<std::borrow::Cow<'a, [u8]>> {
@@ -560,6 +612,11 @@ pub fn encode_into(
     output: &mut Vec<u8>,
 ) -> Result<()> {
     let encoded = encode(pixels, config, cancel).at()?;
+    output.try_reserve(encoded.len()).map_err(|_| {
+        at!(TiffError::LimitExceeded(
+            "TIFF output allocation failed".into()
+        ))
+    })?;
     output.extend_from_slice(&encoded);
     Ok(())
 }
@@ -590,30 +647,24 @@ impl<C: ColorType, const N: usize> ColorType for Channels<C, N> {
 
 fn write_image<W: std::io::Write + std::io::Seek, K: tiff::encoder::TiffKind>(
     enc: &mut tiff::encoder::TiffEncoder<W, K>,
-    width: u32,
-    height: u32,
-    desc: &PixelFormat,
-    data: &[u8],
+    pixels: &PixelView<'_>,
+    config: &TiffEncodeConfig,
+    cancel: &dyn Stop,
     tags: impl FnOnce(&mut tiff::encoder::DirectoryEncoder<'_, W, K>) -> Result<()>,
 ) -> Result<()> {
+    let desc = pixels.format();
     let order = desc.layout().order();
-    let alpha = order.has_alpha_slot().then(|| tiff_alpha_sample(desc));
     macro_rules! write {
         ($ty:ty) => {{
-            let samples = aligned::<<$ty as ColorType>::Inner>(data)?;
             match order {
                 ChannelOrder::Gray | ChannelOrder::GrayAlpha => {
-                    write_samples::<_, _, Channels<$ty, 1>>(
-                        enc, width, height, &samples, alpha, tags,
-                    )
+                    write_samples::<_, _, Channels<$ty, 1>>(enc, pixels, config, cancel, tags)
                 }
-                ChannelOrder::Rgb | ChannelOrder::Rgba => write_samples::<_, _, Channels<$ty, 3>>(
-                    enc, width, height, &samples, alpha, tags,
-                ),
+                ChannelOrder::Rgb | ChannelOrder::Rgba => {
+                    write_samples::<_, _, Channels<$ty, 3>>(enc, pixels, config, cancel, tags)
+                }
                 ChannelOrder::Cmyk | ChannelOrder::Cmyka => {
-                    write_samples::<_, _, Channels<$ty, 4>>(
-                        enc, width, height, &samples, alpha, tags,
-                    )
+                    write_samples::<_, _, Channels<$ty, 4>>(enc, pixels, config, cancel, tags)
                 }
                 _ => Err(at!(TiffError::InvalidInput(alloc::format!(
                     "cannot encode {order:?} to TIFF"
@@ -666,30 +717,54 @@ fn tiff_alpha_sample(desc: &PixelFormat) -> ExtraSamples {
 
 fn write_samples<W, K, C>(
     enc: &mut tiff::encoder::TiffEncoder<W, K>,
-    width: u32,
-    height: u32,
-    samples: &[C::Inner],
-    alpha: Option<ExtraSamples>,
+    pixels: &PixelView<'_>,
+    config: &TiffEncodeConfig,
+    cancel: &dyn Stop,
     tags: impl FnOnce(&mut tiff::encoder::DirectoryEncoder<'_, W, K>) -> Result<()>,
 ) -> Result<()>
 where
     W: std::io::Write + std::io::Seek,
     K: tiff::encoder::TiffKind,
     C: ColorType,
+    C::Inner: bytemuck::Pod,
     [C::Inner]: tiff::encoder::TiffValue,
 {
     let mut image = enc
-        .new_image::<C>(width, height)
+        .new_image::<C>(pixels.width(), pixels.height())
         .map_err(|e| at!(TiffError::from_tiff(e)))?;
-    if let Some(alpha) = alpha {
+    if pixels.format().layout().order().has_alpha_slot() {
+        let alpha = tiff_alpha_sample(pixels.format());
         image
             .extra_samples(&[alpha])
             .map_err(|e| at!(TiffError::from_tiff(e)))?;
     }
     tags(image.encoder())?;
-    image
-        .write_data(samples)
-        .map_err(|e| at!(TiffError::from_tiff(e)))
+    let rows = strip_rows(config, pixels.row_bytes() as u64, pixels.height());
+    // Preserve the backend's RowsPerStrip tag when it already produces
+    // the desired single strip. PackBits always has one row per strip.
+    if rows < pixels.height() && config.compression != Compression::PackBits {
+        image
+            .rows_per_strip(rows)
+            .map_err(|e| at!(TiffError::from_tiff(e)))?;
+    }
+    for y in (0..pixels.height()).step_by(rows as usize) {
+        let strip = pixels
+            .sub_rows(y, rows.min(pixels.height() - y))
+            .map_err(|e| e.map_error(TiffError::from))?;
+        let data = encode_bytes(&strip, cancel)?;
+        cancel.check().map_err(|e| at!(TiffError::from(e)))?;
+        let layout = pixels.format().layout();
+        if layout.packing().is_full() {
+            let samples = aligned::<C::Inner>(&data)?;
+            image.write_compressed_strip(&samples)
+        } else {
+            let packed = packed::pack(&data, strip.row_bytes(), layout, cancel)?;
+            image.write_packed_strip(&packed, u16::from(layout.effective_bits()))
+        }
+        .map_err(|e| at!(TiffError::from_tiff(e)))?;
+    }
+    image.finish().map_err(|e| at!(TiffError::from_tiff(e)))?;
+    cancel.check().map_err(|e| at!(TiffError::from(e)))
 }
 
 /// Write a single image plus metadata tags using the `new_image` flow.
@@ -705,10 +780,9 @@ pub(crate) fn write_image_with_meta<
     K: tiff::encoder::TiffKind,
 >(
     enc: &mut tiff::encoder::TiffEncoder<W, K>,
-    width: u32,
-    height: u32,
-    desc: &PixelFormat,
-    data: &[u8],
+    pixels: &PixelView<'_>,
+    config: &TiffEncodeConfig,
+    cancel: &dyn Stop,
     meta: &TiffEncodeMeta,
 ) -> Result<()> {
     // 1. Decompose the EXIF blob into IFD0 / EXIF / GPS entries, then write the
@@ -721,7 +795,7 @@ pub(crate) fn write_image_with_meta<
         .unwrap_or_default();
     let exif_offset = write_sub_ifd(enc, &decomposed.exif)?;
     let gps_offset = write_sub_ifd(enc, &decomposed.gps)?;
-    write_image(enc, width, height, desc, data, |dir| {
+    write_image(enc, pixels, config, cancel, |dir| {
         if let Some(icc) = meta.icc.as_deref() {
             write_icc_profile(dir, icc)?;
         }
@@ -1259,8 +1333,14 @@ mod tests {
             .unwrap();
         for big_tiff in [false, true] {
             let config = TiffEncodeConfig::default().with_big_tiff(big_tiff);
-            let data =
-                encode_with_meta(&buf.as_view(), &config, &meta, &enough::Unstoppable).unwrap();
+            let data = encode_with_meta(
+                &buf.as_view(),
+                &config,
+                &meta,
+                &enough::Unstoppable,
+                Output::default(),
+            )
+            .unwrap();
             let mut decoder = tiff::decoder::Decoder::open(std::io::Cursor::new(data)).unwrap();
             decoder.next_image().unwrap();
             let mut ifd = decoder.current_ifd();

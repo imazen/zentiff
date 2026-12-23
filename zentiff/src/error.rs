@@ -162,6 +162,7 @@ impl From<enough::StopReason> for TiffError {
 impl TiffError {
     pub(crate) fn from_tiff(e: tiff::TiffError) -> Self {
         match e {
+            tiff::TiffError::Stopped(reason) => TiffError::Stopped(reason),
             tiff::TiffError::FormatError(ref fe) => {
                 TiffError::Decode(alloc::format!("format error: {fe}"))
             }
@@ -179,7 +180,19 @@ impl TiffError {
             tiff::TiffError::IoError(io) if io.kind() == std::io::ErrorKind::UnexpectedEof => {
                 TiffError::Truncated(alloc::format!("{io}"))
             }
-            tiff::TiffError::IoError(io) => TiffError::Io(io),
+            tiff::TiffError::IoError(io) => {
+                #[cfg(feature = "zencodec")]
+                if let Some(limit) = io
+                    .get_ref()
+                    .and_then(|e| e.downcast_ref::<zencodec::LimitExceeded>())
+                {
+                    return TiffError::Limit(limit.clone());
+                }
+                if io.kind() == std::io::ErrorKind::OutOfMemory {
+                    return TiffError::LimitExceeded("TIFF output allocation failed".into());
+                }
+                TiffError::Io(io)
+            }
             tiff::TiffError::LimitsExceeded => {
                 TiffError::LimitExceeded("tiff decoder limits exceeded".into())
             }

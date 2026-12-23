@@ -61,6 +61,13 @@ caller-provided buffer. The native encoder defaults to LZW.
   Opaque alpha is written at full opacity. The writer records pending
   pixel orientation without rotating the raster. Conflicting nonidentity
   orientations on pixels and metadata return an error.
+- Round-trip unsigned 1–7, 9–15 and 17–31 bit samples with native decode
+  and encode. Use right-aligned codes in U8, U16 and U32 respectively.
+  Each packed row has its own padding. The writer disables prediction
+  for packed samples and rejects narrow-range signals.
+  For 24-bit integers, zentiff and LibTIFF use file byte order. Readers
+  that unpack these as an MSB-first bit stream, including tifffile with
+  imagecodecs, can swap the outer bytes in little-endian TIFFs.
 - Enable `collections` and register `collection::TiffCollectionFactory` with
   zencodec to enumerate pages and SubIFDs, decode an image by ID, or encode a
   multipage TIFF with `collection::encode_pages`.
@@ -81,9 +88,16 @@ ranges through the configured decode job. Encoding can carry ICC, XMP,
 orientation, and supported EXIF fields in native TIFF directories.
 
 Use `TiffDecodeConfig` to set bounds on dimensions, pixel count, and estimated
-peak decode memory. The estimate includes intermediate storage. Decode and
-encode accept an `enough::Stop` for cooperative cancellation and return
-`whereat::At<TiffError>` with source context.
+peak decode memory. The estimate includes intermediate storage. On encode,
+the zencodec adapter checks the estimated input and working storage against
+`max_memory_bytes` and limits output growth to the remaining budget and
+`max_output_bytes`. The memory estimate is not a process RSS limit.
+
+Decode and encode accept an `enough::Stop` for cooperative cancellation
+and return `whereat::At<TiffError>` with source context. Encoding targets
+128 KiB of input per strip, with a minimum of one row. PackBits uses one
+row per strip. LZW uses up to 64 KiB for its stream output buffer, plus
+the dictionary. A wide row or a codec call can delay a cancellation check.
 
 ## Feature flags
 

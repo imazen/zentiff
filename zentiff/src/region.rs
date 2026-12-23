@@ -9,7 +9,6 @@ use crate::tiff;
 use crate::{Result, TiffError};
 use alloc::sync::Arc;
 use enough::Stop;
-use tiff::decoder::Decoder;
 use tiff::{ColorType, tags::Tag};
 use whereat::at;
 use zencodec::image::{ImageGeometry, ImageInterpretation, ImageOutput};
@@ -57,9 +56,7 @@ fn decode_region_inner(
     cancel: &dyn Stop,
 ) -> Result<ImageOutput> {
     let mut limits = derive_tiff_limits(config);
-    let mut decoder = Decoder::new(source)
-        .map_err(|error| at!(TiffError::from_tiff(error)))?
-        .with_limits(limits.clone());
+    let mut decoder = super::open_decoder(source, limits.clone())?;
     for _ in 0..page {
         cancel
             .check()
@@ -162,7 +159,7 @@ fn decode_region_inner(
                 .and_then(|n| n.checked_add(column))
                 .ok_or_else(|| at!(TiffError::IntSizeOverflow))?;
             let mut chunk = decoder
-                .read_chunk(index)
+                .read_chunk_with_stop(index, cancel)
                 .map_err(|error| at!(TiffError::from_tiff(error)))?;
             let samples = chunk.as_buffer(0);
             let chunk = samples.as_bytes();

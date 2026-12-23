@@ -37,6 +37,10 @@ quick_error! {
         LimitsExceeded {
             display("decoder limits exceeded")
         }
+        Stopped(reason: enough::StopReason) {
+            display("stopped: {reason}")
+            from()
+        }
         /// An integer conversion to or from a platform size failed.
         IntSizeError {
             display("platform or format size limits exceeded")
