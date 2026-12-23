@@ -6,9 +6,13 @@
 
 ## [Unreleased]
 
-- The optional `jpeg-legacy` decoder now uses zune-jpeg 0.5.17. Its rounding
-  can change decoded samples. Both JPEG paths now match LibTIFF exactly on
-  the five JPEG layout fixtures.
+- `jpeg-legacy` enables `jpeg` and uses zenjpeg for 8-bit old-style JPEG
+  strips and tiles. It supports cancellation during decoding. Modern JPEG
+  pages now use the same decoder under either feature, which can change
+  rounding for callers that previously enabled only `jpeg-legacy`.
+- `zstd-safe-rust` streams Zstandard strips and tiles through zenzstd
+  when `zstd` is disabled. It bounds the history window and expanded bytes,
+  checks cancellation on refills and verifies checksums at end of frame.
 
 ### QUEUED BREAKING CHANGES
 

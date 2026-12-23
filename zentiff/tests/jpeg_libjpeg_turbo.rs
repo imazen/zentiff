@@ -98,3 +98,87 @@ fn jpeg_layouts_match_libtiff() {
         assert_eq!(fnv1a64(pixels), libtiff, "{name}: differs from libtiff");
     }
 }
+
+/// LibTIFF 4.7.2 raw YCbCr blocks, independently upsampled with the
+/// 3:1 triangle filter, then converted with the TIFF luma and
+/// ReferenceBlackWhite tags. The padded tile has different edge chroma
+/// from the same image encoded as a strip.
+#[cfg(feature = "jpeg-legacy")]
+#[test]
+fn old_jpeg_tables_strips_and_tiles() {
+    let dir = codec_corpus::Corpus::new()
+        .unwrap()
+        .get("tiff-conformance")
+        .unwrap()
+        .join("valid");
+    for (name, width, height, hash) in [
+        (
+            "ojpeg_chewey_subsamp21_multi_strip.tiff",
+            392,
+            575,
+            0x4bea745a41206a65,
+        ),
+        (
+            "ojpeg_single_strip_no_rowsperstrip.tiff",
+            234,
+            213,
+            0x78afb42bc0dd4046,
+        ),
+        (
+            "ojpeg_zackthecat_subsamp22_single_strip.tiff",
+            234,
+            213,
+            0xc3a5bfe655b62a90,
+        ),
+        ("smallliz.tif", 160, 160, 0xcfdae499706e6a87),
+        ("zackthecat.tif", 234, 213, 0xc3a5bfe655b62a90),
+    ] {
+        let data = std::fs::read(dir.join(name)).unwrap();
+        let out = decode(&data, &TiffDecodeConfig::default(), &Unstoppable).unwrap();
+        assert_eq!(
+            (out.pixels.width(), out.pixels.height()),
+            (width, height),
+            "{name}"
+        );
+        let rgb = out.pixels.as_view().as_contiguous_bytes().unwrap();
+        assert_eq!(fnv1a64(rgb), hash, "{name}");
+        // A request for native samples must never yield converted RGB.
+        assert!(
+            decode(
+                &data,
+                &TiffDecodeConfig::default().with_native_samples(true),
+                &Unstoppable
+            )
+            .is_err()
+        );
+    }
+}
+
+#[cfg(feature = "jpeg-legacy")]
+#[test]
+fn old_jpeg_requires_a_bounded_interchange_stream() {
+    let dir = codec_corpus::Corpus::new()
+        .unwrap()
+        .get("tiff-conformance")
+        .unwrap();
+    let mut data = std::fs::read(dir.join("valid/smallliz.tif")).unwrap();
+    // This classic TIFF's interchange stream starts at byte 8 and is 4608 bytes long.
+    let le = data.starts_with(b"II");
+    let field = &mut data[4830..4834];
+    assert_eq!(
+        field,
+        if le {
+            4608u32.to_le_bytes()
+        } else {
+            4608u32.to_be_bytes()
+        }
+    );
+    for value in [0, 0xff] {
+        data[4830..4834].fill(value);
+        let err = decode(&data, &TiffDecodeConfig::default(), &Unstoppable).unwrap_err();
+        assert!(
+            err.to_string().contains("JPEGInterchangeFormatLength"),
+            "{err}"
+        );
+    }
+}

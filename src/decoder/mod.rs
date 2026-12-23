@@ -19,6 +19,8 @@ mod entry_reader;
 pub mod ifd;
 mod image;
 mod jbig;
+#[cfg(feature = "jpeg-legacy")]
+mod jpeg;
 #[cfg(feature = "lerc")]
 mod lerc_decode;
 mod logluv;
@@ -29,6 +31,8 @@ mod ojpeg;
 mod pixarlog;
 mod stream;
 mod tag_reader;
+#[cfg(all(not(feature = "zstd"), feature = "zstd-safe-rust"))]
+mod zstd;
 
 pub use self::buffer::{DecodingSampleBuffer, DecodingSampleSlice, DecodingSampleType};
 pub use self::entry_reader::EntryBytesReader;

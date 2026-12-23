@@ -99,11 +99,11 @@ and return `whereat::At<TiffError>` with source context. Encoding targets
 row per strip. LZW uses up to 64 KiB for its stream output buffer, plus
 the dictionary.
 
-Deflate, WebP, Zstandard (zenzstd) and zenjpeg receive the caller's stop
-token directly. LZW and PackBits check between blocks. CCITT Group 3
-and 4 check between rows and during compressed input. LZMA and the
-alternate Zstandard decoder check during streaming I/O. A wide row or
-a call into LERC or legacy JPEG can still delay cancellation.
+Deflate, WebP, buffered Zstandard and both JPEG paths receive the caller's
+stop token directly. LZW and PackBits check between blocks. CCITT Group 3
+and 4 check between rows and during compressed input. Streaming Zstandard
+checks on block refills and output reads. LZMA checks during streaming I/O.
+A wide row or a call into LERC can still delay cancellation.
 
 ## Feature flags
 
@@ -115,7 +115,7 @@ a call into LERC or legacy JPEG can still delay cancellation.
 | `fax` | Enabled by `std` | Decode CCITT compression |
 | `jpeg` | Enabled by `std` | Decode JPEG pages with zenjpeg, including native 12-bit samples |
 | `zenjpeg` | Selectable | Compatibility alias for `std`, which enables `jpeg` |
-| `jpeg-legacy` | Opt in | Use zune-jpeg for JPEG pages outside zenjpeg's TIFF path |
+| `jpeg-legacy` | Opt in | Enable `jpeg` and decode old-style JPEG with zenjpeg |
 | `lzma`, `lerc` | Opt in | LZMA and LERC decoding |
 | `webp`, `zstd` | Opt in | WebP and Zstandard decoding through zenwebp and zenzstd |
 | `zstd-safe-rust` | Opt in | Streaming Zstandard decoder for large chunks when `zstd` is disabled |
@@ -129,11 +129,18 @@ The default JPEG path handles WhiteIsZero gray, CMYK, separate-plane RGB,
 and RGB with an extra sample. It reads each tile's JPEG header when the encoded
 color space differs from the TIFF photometric tag.
 
-Enable `jpeg-legacy` for old-style JPEG (compression 6) and as a fallback
-for layouts outside zenjpeg's TIFF path. To use zune-jpeg alone for JPEG,
-disable default features and enable `deflate,fax,jpeg-legacy,lzw`.
-Both JPEG paths match the same LibTIFF reference on five layout fixtures.
-The legacy decoder's rounding changed with the update to zune-jpeg 0.5.17.
+Enable `jpeg-legacy` for 8-bit old-style JPEG (compression 6). Zentiff
+reconstructs each JPEG stream from the interchange stream or external
+tables and the strip or tile data. Interchange streams require a valid
+length tag. Zentiff applies TIFF's YCbCr coefficients
+and reference levels when converting to RGB. Separate-plane old-style
+color JPEG is unsupported. Both JPEG features use zenjpeg, so enabling
+`jpeg-legacy` no longer selects a different decoder for modern pages.
+
+Both Zstandard features use zenzstd. With `zstd-safe-rust` alone, the
+decoder streams strips and tiles and bounds their history window. When
+both features are enabled, `zstd` takes precedence. LERC always needs
+the entire unwrapped blob.
 
 ## Upgrading from 0.1.2
 
@@ -150,9 +157,8 @@ with its checked implementation. Archmage and magetypes supply SIMD
 primitives. CI checks those codec crates and the locked inventory of
 support crates, including half and bytemuck.
 
-Optional codecs use zenwebp, zenzstd, zrip-decode, zune-jpeg, lzma-rust2,
-and lerc-rs. The default codecs omit the legacy JPEG, LZMA, and LERC
-backends. TIFF LZW, LZMA, and LERC have no Zen replacement.
+Optional codecs use zenwebp, zenzstd, lzma-rust2 and lerc-rs. The default
+features omit old-style JPEG, LZMA and LERC. TIFF LZW, LZMA, and LERC have no Zen replacement.
 
 ## License
 

@@ -97,8 +97,6 @@ const SGILOG: &[u64] = &[34676, 34677];
 /// CCITT RLE, Group 3, Group 4 and RLEW, and JBIG (which libtiff, and image-tiff after it,
 /// bit-reverses under FillOrder 1): the decoders that honour FillOrder.
 const CCITT: &[u64] = &[2, 3, 4, 32771, 34661];
-/// Old-style JPEG: image-tiff decodes it, but zentiff does not take it yet. Its tables sit at
-/// offsets the IFD walk must locate as extents (zenmeta's `jpeg_table` rule, zencodec PR 168).
 const OLD_JPEG: u64 = 6;
 /// Read only when Compression is 7.
 const JPEG_TABLES: u16 = 347;
@@ -117,6 +115,31 @@ const IFD0_EXIF_TAGS: &[u16] = &[269, 270, 271, 272, 305, 306, 315, 316, 33432];
 /// PhotometricInterpretation values image-tiff knows (`tags.rs`): unknown
 /// values parse as `Unknown` but `from_u16` still rejects them.
 const PHOTOMETRIC_KNOWN: &[u64] = &[0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 32844, 32845];
+
+fn legacy_jpeg(w: &Walk<'_>, ifd: &Ifd) -> bool {
+    cfg!(feature = "jpeg-legacy")
+        && w.find_entry(ifd, 259).and_then(|e| w.single_uint(e)) == Some(OLD_JPEG)
+}
+
+/// An old-style JPEG frame header supplies its own table selectors. Keep
+/// inspection bounded even for repeated offsets in malformed directories.
+#[cfg(feature = "jpeg-legacy")]
+fn interchange_frame<'a>(w: &'a Walk<'_>, ifd: &Ifd) -> Option<&'a [u8]> {
+    use zenjpeg::container::{MarkerKind, marker};
+    let int = |tag| w.single_uint(w.find_entry(ifd, tag)?);
+    let offset = int(JPEG_IF_OFFSET)?;
+    if offset == 0 {
+        return None;
+    }
+    let start = usize::try_from(w.base.checked_add(offset)?).ok()?;
+    let length = usize::try_from(int(JPEG_IF_LENGTH)?).ok()?;
+    let data = w.data.get(start..start.checked_add(length)?)?;
+    let header = &data[..data.len().min(65536)];
+    marker::iter(header)
+        .take_while(|m| !matches!(m.kind, MarkerKind::Sos | MarkerKind::Eoi))
+        .any(|m| matches!(m.kind, MarkerKind::Sof(0 | 1 | 3)))
+        .then_some(data)
+}
 
 /// Whether `jpeg::decode_page` takes this page: JPEG compression, chunky, three 8-bit samples
 /// and no extra samples (the YCbCr case; the stream's own color space is checked at decode).
@@ -283,7 +306,24 @@ impl Rules for TiffPolicy<'_> {
         })
     }
 
-    fn jpeg_stream(&self, _w: &Walk<'_>, _ifd: &Ifd) -> Fate {
+    fn jpeg_table(&self, w: &Walk<'_>, ifd: &Ifd, _tag: u16) -> Fate {
+        if legacy_jpeg(w, ifd) {
+            #[cfg(feature = "jpeg-legacy")]
+            if interchange_frame(w, ifd).is_some() {
+                return Fate::because(
+                    Disposition::Skipped,
+                    "JPEG frame overrides external table offsets",
+                );
+            }
+            return self.image_data(w, ifd);
+        }
+        Fate::because(Disposition::Skipped, "JPEG tables unused by this page")
+    }
+
+    fn jpeg_stream(&self, w: &Walk<'_>, ifd: &Ifd) -> Fate {
+        if legacy_jpeg(w, ifd) {
+            return self.image_data(w, ifd);
+        }
         Fate::because(
             Disposition::Skipped,
             "JPEGInterchangeFormat stream, not decoded",
@@ -451,8 +491,14 @@ impl TiffPolicy<'_> {
         let Ok(compression) = int(259) else {
             return Some("Compression not one integer");
         };
-        if compression == Some(OLD_JPEG) {
-            return Some("old-style JPEG (6): zentiff does not decode it yet");
+        if !cfg!(feature = "jpeg-legacy") && compression == Some(OLD_JPEG) {
+            return Some("old-style JPEG requires jpeg-legacy");
+        }
+        if compression == Some(OLD_JPEG)
+            && matches!(int(JPEG_IF_OFFSET), Ok(Some(offset)) if offset != 0)
+            && !matches!(int(JPEG_IF_LENGTH), Ok(Some(len)) if len != 0)
+        {
+            return Some("missing or empty JPEGInterchangeFormatLength");
         }
         if compression == Some(7) && one(JPEG_TABLES).is_some_and(|e| e.count < 2) {
             return Some("JPEGTables shorter than 2 bytes");
@@ -666,6 +712,9 @@ impl TiffPolicy<'_> {
                 Err("T4Options is read only when Compression is 3")
             };
         }
+        if legacy_jpeg(w, ifd) && matches!(tag, JPEG_IF_OFFSET | JPEG_IF_LENGTH | 515 | 519..=521) {
+            return Ok(true);
+        }
         if tag == JPEG_TABLES {
             let jpeg = w.find_entry(ifd, 259).and_then(|e| w.single_uint(e)) == Some(7);
             return if jpeg {
@@ -684,6 +733,34 @@ impl TiffPolicy<'_> {
         let height = int(257)?;
         let compression = int(259).unwrap_or(1);
         let photometric = int(262).or_else(|| default_photometric(w, ifd))?;
+        #[cfg(feature = "jpeg-legacy")]
+        if compression == OLD_JPEG {
+            if tag == 515
+                && int(278)
+                    .or_else(|| int(323))
+                    .is_some_and(|rows| rows < height)
+            {
+                return Some(
+                    "read, but the decoder derives the restart interval from chunk height so only its validity matters",
+                );
+            }
+            if matches!(tag, 273 | JPEG_IF_LENGTH | 519..=521)
+                && let Some(stream) = interchange_frame(w, ifd)
+            {
+                if matches!(tag, 519..=521) {
+                    return Some(
+                        "read, but the JPEG frame supplies table selectors so only its validity matters",
+                    );
+                }
+                if stream.ends_with(&[0xff, 0xd9]) && int(273).is_some() {
+                    return Some(if tag == 273 {
+                        "read, but the interchange stream already contains the complete scan so only its validity matters"
+                    } else {
+                        "the stream includes the end marker, and any length covering the complete scan decodes the same"
+                    });
+                }
+            }
+        }
         match tag {
             278 if int(278).is_some_and(|r| r >= height) => Some(
                 "at or above the image height: one strip per plane, so any such value decodes the same",

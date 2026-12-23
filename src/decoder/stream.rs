@@ -212,7 +212,7 @@ pub(crate) fn deflate_reader<'a>(
     }
 }
 
-#[cfg(feature = "zstd")]
+#[cfg(any(feature = "zstd", all(feature = "lerc", feature = "zstd-safe-rust")))]
 pub(crate) fn decode_zstd(
     compressed: &[u8],
     limit: usize,

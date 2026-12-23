@@ -797,12 +797,10 @@ pub(crate) fn decode_selected(
 
         let mut descriptor = descriptor_for_info(&info, config.native_samples)?;
 
-        // image-tiff decodes old-style JPEG, but zentiff does not take it yet: its tables sit
-        // at offsets the inventory's IFD walk cannot yet locate (zenmeta's `jpeg_table` rule,
-        // zencodec PR 168), and every decoded byte must be accounted for there.
+        #[cfg(not(feature = "jpeg-legacy"))]
         if info.compression == Some(6) {
             return Err(at!(TiffError::UnsupportedFeature(
-                "old-style JPEG (compression 6) is not decoded yet".into()
+                "old-style JPEG (compression 6) requires the jpeg-legacy feature".into()
             )));
         }
 

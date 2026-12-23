@@ -874,26 +874,41 @@ fn jpeg_parts(stream: Vec<u8>) -> JpegParts {
     }
 }
 
-/// zune-jpeg's decode of a JPEG stream, in the stream's own color space.
+/// Decode the original, unsplit JPEG directly into its own component space.
 #[cfg(feature = "jpeg-legacy")]
-fn zune_decode(stream: &[u8]) -> Vec<u8> {
-    use zune_jpeg::zune_core;
-    let mut decoder =
-        zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(stream.to_vec()));
-    decoder.decode_headers().unwrap();
-    let colorspace = decoder.input_colorspace().unwrap();
-    decoder.set_options(
-        zune_core::options::DecoderOptions::default().jpeg_set_out_colorspace(colorspace),
-    );
-    decoder.decode().unwrap()
+fn whole_jpeg_components(stream: &[u8]) -> Vec<u8> {
+    use zenjpeg::decoder::{Decoder, OutputTarget};
+    let mut input = Decoder::new()
+        .output_target(OutputTarget::Native16)
+        .scanline_reader(stream)
+        .unwrap();
+    let (width, height) = (input.width() as usize, input.height() as usize);
+    let mut samples = vec![0u16; width * height * usize::from(input.num_components())];
+    let rows = match input.num_components() {
+        1 => input.read_rows_components16(imgref::ImgRefMut::new(
+            samples.as_chunks_mut::<1>().0,
+            width,
+            height,
+        )),
+        3 => input.read_rows_components16(imgref::ImgRefMut::new(
+            samples.as_chunks_mut::<3>().0,
+            width,
+            height,
+        )),
+        _ => unreachable!(),
+    };
+    assert_eq!(rows.unwrap(), height);
+    samples
+        .into_iter()
+        .map(|v| u8::try_from(v).unwrap())
+        .collect()
 }
 
 /// Old-style JPEG (6) in the three layouts libtiff reads: the tables in JPEGQTables,
 /// JPEGDCTables and JPEGACTables with one restart interval per strip; the header in the
 /// JPEGInterchangeFormat stream with the strips holding the scan; and the whole JPEG in that
 /// stream. Gray, 4:4:4, 4:2:2 and a 4:2:0 tile wider and taller than the image. Each must
-/// decode as zune-jpeg decodes the original stream (libtiff 4.7.2 agrees on the luma of its
-/// five old-style JPEG test files to within 1).
+/// match every sample of the original stream decoded in one call.
 #[test]
 #[cfg(feature = "jpeg-legacy")]
 fn old_style_jpeg() {
@@ -936,7 +951,7 @@ fn old_style_jpeg() {
         let parts = jpeg_parts(stream);
         assert_eq!(parts.intervals.len(), strips);
 
-        let decoded = zune_decode(&parts.stream);
+        let decoded = whole_jpeg_components(&parts.stream);
         let expected: Vec<u8> = decoded
             .chunks(enc_w * samples)
             .take(height)

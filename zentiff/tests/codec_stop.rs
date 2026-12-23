@@ -118,7 +118,13 @@ fn interrupt_strip_codecs() {
     check(Compression::Deflate, "zenflate", "zenflate");
 }
 
-#[cfg(any(feature = "webp", feature = "zstd", feature = "fax"))]
+#[cfg(any(
+    feature = "webp",
+    feature = "zstd",
+    feature = "zstd-safe-rust",
+    feature = "fax",
+    feature = "jpeg-legacy"
+))]
 #[test]
 fn interrupt_corpus_codecs() {
     let root = codec_corpus::Corpus::new()
@@ -134,10 +140,18 @@ fn interrupt_corpus_codecs() {
         #[cfg(feature = "zencodec")]
         interrupt_adapter(site, at, &data, None);
     };
+    #[cfg(feature = "jpeg-legacy")]
+    check(
+        "valid/ojpeg_single_strip_no_rowsperstrip.tiff",
+        "zenjpeg",
+        1,
+    );
     #[cfg(feature = "webp")]
     check("edge-cases/usda_naip_256_webp_z3.tif", "zenwebp", 0);
     #[cfg(feature = "zstd")]
     check("valid/int16_zstd.tif", "zenzstd", 0);
+    #[cfg(all(feature = "zstd-safe-rust", not(feature = "zstd")))]
+    check("valid/int16_zstd.tif", "zstd.rs", 1);
     #[cfg(feature = "fax")]
     {
         check("valid/fax4.tiff", "input.rs", 0);
@@ -146,7 +160,7 @@ fn interrupt_corpus_codecs() {
     }
 }
 
-fn check_strip(compression: u16, bits: u16, width: u32, payload: &[u8], site: &'static str) {
+fn strip(compression: u16, bits: u16, width: u32, payload: &[u8]) -> Vec<u8> {
     use crate::tiff::{encoder::TiffEncoder, tags::Tag};
     use std::io::Cursor;
     let mut data = Vec::new();
@@ -164,6 +178,11 @@ fn check_strip(compression: u16, bits: u16, width: u32, payload: &[u8], site: &'
             .unwrap();
         ifd.finish().unwrap();
     }
+    data
+}
+
+fn check_strip(compression: u16, bits: u16, width: u32, payload: &[u8], site: &'static str) {
+    let data = strip(compression, bits, width, payload);
     let decode =
         |stop: &dyn Stop| zentiff::decode(&data, &TiffDecodeConfig::default(), stop).map(drop);
     decode(&Unstoppable).unwrap();
@@ -186,6 +205,8 @@ fn interrupt_long_runs_and_no_output() {
 fn interrupt_high_expansion_zstd() {
     // Single-segment frame with one RLE block of 65536 zero bytes.
     let frame = [0x28, 0xb5, 0x2f, 0xfd, 0x60, 0, 0xff, 3, 0, 8, 0];
+    #[cfg(not(feature = "zstd"))]
+    check_strip(50000, 8, 65536, &frame, "zstd.rs");
     check_strip(
         50000,
         8,
@@ -259,4 +280,46 @@ fn interrupt_legacy_fax_refill() {
             "{result:?}"
         );
     }
+}
+
+#[cfg(any(feature = "zstd", feature = "zstd-safe-rust"))]
+#[test]
+fn zstd_exact_pixels_and_checksum() {
+    let decode = |frame: &[u8]| {
+        zentiff::decode(
+            &strip(50000, 8, 65536, frame),
+            &TiffDecodeConfig::default(),
+            &Unstoppable,
+        )
+    };
+    let frame = [0x28, 0xb5, 0x2f, 0xfd, 0x60, 0, 0xff, 3, 0, 8, 73];
+    let out = decode(&frame).unwrap();
+    assert_eq!(out.pixels.as_view().row(0), &[73; 65536]);
+    let mut corrupt = frame.to_vec();
+    corrupt[4] |= 4; // declared checksum with an incorrect value
+    corrupt.extend_from_slice(&[0; 4]);
+    assert!(decode(&corrupt).is_err());
+    assert!(decode(&frame[..10]).is_err());
+}
+
+#[cfg(all(feature = "zstd-safe-rust", not(feature = "zstd")))]
+#[test]
+fn streaming_zstd_bounds_window_and_output() {
+    let decode = |frame: &[u8]| {
+        zentiff::decode(
+            &strip(50000, 8, 1, frame),
+            &TiffDecodeConfig::default(),
+            &Unstoppable,
+        )
+    };
+    // A large window in a frame expanding to just one pixel.
+    let mut frame = [0x28, 0xb5, 0x2f, 0xfd, 0, 0xc0, 11, 0, 0, 9];
+    assert!(matches!(
+        decode(&frame).unwrap_err().error(),
+        TiffError::LimitExceeded(_)
+    ));
+    frame[5] = 0;
+    assert_eq!(decode(&frame).unwrap().pixels.as_view().row(0), &[9]);
+    frame[6] = 19; // two output bytes for a single-byte strip
+    assert!(decode(&frame).is_err());
 }

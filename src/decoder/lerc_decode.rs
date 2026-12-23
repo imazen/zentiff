@@ -66,10 +66,7 @@ fn expected_type(format: SampleFormat, bits: u8) -> Option<DataType> {
 }
 
 /// Reads a whole decompression stream, failing once it exceeds `limit` bytes.
-#[cfg(any(
-    feature = "deflate",
-    all(feature = "zstd-safe-rust", not(feature = "zstd"))
-))]
+#[cfg(feature = "deflate")]
 fn read_bounded(stream: impl std::io::Read, limit: usize) -> TiffResult<Vec<u8>> {
     use std::io::Read;
     let mut out = Vec::new();
@@ -96,19 +93,8 @@ fn unwrap_blob(
         0 => Ok(compressed),
         #[cfg(feature = "deflate")]
         1 => read_bounded(super::stream::deflate_reader(&compressed[..], stop), limit),
-        #[cfg(feature = "zstd")]
+        #[cfg(any(feature = "zstd", feature = "zstd-safe-rust"))]
         2 => super::stream::decode_zstd(&compressed, limit, stop),
-        #[cfg(all(feature = "zstd-safe-rust", not(feature = "zstd")))]
-        2 => read_bounded(
-            super::stream::CheckedReader::new(
-                zrip_decode::streaming::FrameDecoder::new(super::stream::CheckedReader::new(
-                    &compressed[..],
-                    stop,
-                )),
-                stop,
-            ),
-            limit,
-        ),
         _ => Err(TiffError::UnsupportedError(
             TiffUnsupportedError::UnsupportedCompressionMethod(
                 crate::tiff::tags::CompressionMethod::Unknown(34887),

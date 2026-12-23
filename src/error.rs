@@ -266,9 +266,16 @@ impl From<weezl::LzwError> for TiffError {
 }
 
 #[cfg(feature = "jpeg-legacy")]
-impl From<zune_jpeg::errors::DecodeErrors> for TiffError {
-    fn from(err: zune_jpeg::errors::DecodeErrors) -> Self {
-        TiffError::FormatError(TiffFormatError::CompressedDataCorrupt(err.to_string()))
+impl From<zenjpeg::decoder::Error> for TiffError {
+    fn from(err: zenjpeg::decoder::Error) -> Self {
+        use zenjpeg::decoder::ErrorKind;
+        match err.kind() {
+            ErrorKind::Cancelled(reason) => Self::Stopped(*reason),
+            ErrorKind::ResourceLimitExceeded { .. }
+            | ErrorKind::ImageTooLarge { .. }
+            | ErrorKind::AllocationFailed { .. } => Self::LimitsExceeded,
+            _ => Self::FormatError(TiffFormatError::CompressedDataCorrupt(err.to_string())),
+        }
     }
 }
 
