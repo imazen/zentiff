@@ -299,3 +299,56 @@ fn valid_rgb_and_gray_alpha_icc_profiles_describe_native_samples() {
         }
     }
 }
+
+#[test]
+fn native_refuses_display_conversions_and_ambiguous_channels() {
+    let config = TiffDecodeConfig::default().with_native_samples(true);
+    let map: Vec<_> = (0u16..768).flat_map(|n| (n * 71).to_le_bytes()).collect();
+    let palette = tiff_samples(1, 2, 1, 3, &[1, 17], &[], &[(320, 3, 768, map)]);
+    for data in [
+        tiff_samples(4, 1, 1, 2, &[1, 2, 3, 4], &[(338, 3, 1, [0; 4])], &[]),
+        tiff_samples(4, 1, 1, 2, &[1, 2, 3, 4], &[], &[]),
+        tiff_samples(4, 1, 1, 5, &[1, 2, 3, 4], &[(332, 3, 1, [2, 0, 0, 0])], &[]),
+        tiff_samples(5, 1, 1, 1, &[1, 2, 3, 4, 5], &[], &[]),
+        tiff(1, 1, 6, &[10, 128, 128], &[(530, 3, 2, [1, 0, 1, 0])], &[]),
+        palette.clone(),
+    ] {
+        let error = decode(&data, &config, &Unstoppable).unwrap_err();
+        assert!(
+            matches!(error.error(), zentiff::TiffError::UnsupportedFeature(_)),
+            "{error}"
+        );
+    }
+    #[cfg(feature = "_palette")]
+    assert_eq!(decode_rgb8(&palette), [0, 71, 142, 4, 75, 146]);
+}
+
+#[test]
+fn native_reencode_keeps_active_icc() {
+    let icc = display_p3::DISPLAY_P3;
+    let file = tiff(
+        1,
+        1,
+        2,
+        &[51, 98, 170],
+        &[],
+        &[(34675, 7, icc.len() as u32, icc.to_vec())],
+    );
+    let config = TiffDecodeConfig::default().with_native_samples(true);
+    let image = decode(&file, &config, &Unstoppable).unwrap();
+    let encoded = zentiff::encode(
+        &image.pixels.as_view(),
+        &zentiff::TiffEncodeConfig::new().with_compression(zentiff::Compression::Uncompressed),
+        &Unstoppable,
+    )
+    .unwrap();
+    let output = decode(&encoded, &config, &Unstoppable).unwrap();
+    assert_eq!(output.info.icc_profile.as_deref(), Some(icc));
+    assert_eq!(output.pixels.format(), image.pixels.format());
+    assert_eq!(output.pixels.as_view().row(0), [51, 98, 170]);
+    if let Some(dir) = std::env::var_os("ZENTIFF_ICC_ORACLE_DIR") {
+        let dir = std::path::Path::new(&dir);
+        std::fs::write(dir.join("profile.tif"), encoded).unwrap();
+        std::fs::write(dir.join("expected.icc"), icc).unwrap();
+    }
+}

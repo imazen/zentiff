@@ -23,10 +23,12 @@
 //!
 //! ## Decode
 //!
-//! All color types and sample depths supported by the decoder:
+//! Supported layouts depend on the compression method.
 //! - Gray, GrayAlpha, RGB, RGBA in u8/u16/u32/u64/i8/i16/i32/i64/f16/f32/f64
-//! - Palette (expanded to RGB8)
-//! - CMYK/CMYKA (converted to RGBA)
+//! - Palette (expanded to RGB8 with the `_palette` feature)
+//! - CMYK/CMYKA (converted to RGBA by default)
+//! - `TiffDecodeConfig::with_native_samples(true)` keeps ink and sub-byte codes
+//!   and refuses ambiguous channels or required photometric conversions.
 //! - YCbCr (converted to RGB with YCbCrCoefficients and ReferenceBlackWhite; JPEG pages with
 //!   the `zenjpeg` feature decode through zenjpeg, byte-identical to libtiff + libjpeg-turbo)
 //! - Associated alpha is labelled premultiplied
@@ -34,8 +36,7 @@
 //!
 //! ## Encode
 //!
-//! - Gray, RGB, RGBA in u8/u16/f32
-//! - GrayAlpha (expanded to RGBA for encoding)
+//! - Gray, RGB and CMYK with optional alpha in all eleven full-width sample types
 //! - LZW, Deflate, PackBits, or uncompressed
 //! - Horizontal prediction for improved compression
 //! - Standard and BigTIFF formats

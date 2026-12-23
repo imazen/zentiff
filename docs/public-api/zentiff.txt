@@ -6,26 +6,26 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zentiff.txt 133 lines (supported surface) | zentiff.features.txt 48 added (features: all-codecs,collections,deflate,fax,inventory,jpeg,jpeg-legacy,lerc,lzma,lzw,std,webp,zencodec,zenjpeg,zstd,zstd-safe-rust) | zentiff.internal.txt 19 lines (9 hidden + 42 excluded-feature)
+# files: zentiff.txt 131 lines (supported surface) | zentiff.features.txt 47 added (features: all-codecs,collections,deflate,fax,inventory,jpeg,jpeg-legacy,lerc,lzma,lzw,std,webp,zencodec,zenjpeg,zstd,zstd-safe-rust) | zentiff.internal.txt 19 lines (9 hidden + 38 excluded-feature)
 
 ## summary
 #
 #   pub modules                                 2
 #   pub types (struct/enum/trait/alias)        13
-#   pub consts/statics                          7
+#   pub consts/statics                          8
 #   free functions                             10
-#   inherent methods                           12
+#   inherent methods                           13
 #   struct fields                              44
 #   enum variants                              26
-#   trait roster entries (type × trait)        64
-#   auto-trait-complete types                   6
-#   auto-trait exceptions                       6
+#   trait roster entries (type × trait)        40
+#   auto-trait-complete types                  10
+#   auto-trait exceptions                       2
 #
 # per-module pub lines:
-#   (root)                           87
+#   (root)                           89
 #   sweep                            27
 
-## items (114 lines)
+## items (116 lines)
 
 pub mod zentiff
 pub mod sweep
@@ -102,6 +102,7 @@ pub const fn TiffDecodeConfig::with_max_height(self, u32) -> Self
 pub const fn TiffDecodeConfig::with_max_memory(self, u64) -> Self
 pub const fn TiffDecodeConfig::with_max_pixels(self, u64) -> Self
 pub const fn TiffDecodeConfig::with_max_width(self, u32) -> Self
+pub const fn TiffDecodeConfig::with_native_samples(self, bool) -> Self
 #[non_exhaustive] pub struct TiffDecodeOutput
 pub TiffDecodeOutput::info: TiffInfo
 pub TiffDecodeOutput::pixels: zenpixels::pixel::buf::PixelBuf
@@ -135,6 +136,7 @@ pub TiffInfo::width: u32
 pub TiffInfo::x_resolution: core::option::Option<(u32, u32)>
 pub TiffInfo::xmp: core::option::Option<alloc::vec::Vec<u8>>
 pub TiffInfo::y_resolution: core::option::Option<(u32, u32)>
+pub fn TiffInfo::extra_samples(&self) -> &[u16]
 pub fn TiffInfo::metadata_warnings(&self) -> &[alloc::string::String]
 pub fn decode(&[u8], &TiffDecodeConfig, &dyn enough::Stop) -> core::result::Result<TiffDecodeOutput, whereat::at::At<TiffError>>
 pub fn encode(&zenpixels::pixel::view::PixelView<'_>, &TiffEncodeConfig, &dyn enough::Stop) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<TiffError>>
@@ -144,25 +146,21 @@ pub type Result<T> = core::result::Result<T, whereat::at::At<TiffError>>
 
 ## trait impls (12 types)
 
-Compression: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq
-Predictor: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq
-TiffColorType: Clone, Copy, Debug, Eq, Forget, Hash, Move, PartialEq
-TiffDecodeConfig: Clone, Debug, Default, Forget, Move
-TiffDecodeOutput: Debug, Forget, Move
-TiffEncodeConfig: Clone, Debug, Default, Forget, Move
-TiffError: Debug, Display, Error, Forget, From<enough::reason::StopReason>, From<zenpixels::pixel_ops::BufferError>, Move
-TiffInfo: Clone, Debug, Forget, Move
-sweep::SweepAxes: Clone, Debug, Forget, Move
-sweep::SweepCell: Clone, Debug, Forget, Move
-sweep::SweepPlan: Clone, Debug, Forget, Move
-sweep::SweepVariant: Clone, Debug, Forget, Move
+Compression: Clone, Copy, Debug, Default, Eq, PartialEq
+Predictor: Clone, Copy, Debug, Default, Eq, PartialEq
+TiffColorType: Clone, Copy, Debug, Eq, Hash, PartialEq
+TiffDecodeConfig: Clone, Debug, Default
+TiffDecodeOutput: Debug
+TiffEncodeConfig: Clone, Debug, Default
+TiffError: Debug, Display, Error, From<enough::reason::StopReason>, From<zenpixels::pixel_ops::BufferError>
+TiffInfo: Clone, Debug
+sweep::SweepAxes: Clone, Debug
+sweep::SweepCell: Clone, Debug
+sweep::SweepPlan: Clone, Debug
+sweep::SweepVariant: Clone, Debug
 
 ## auto traits
 
-6 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
-TiffDecodeOutput: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
-TiffError: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
-TiffInfo: !Freeze !Send !Sync !Unpin !UnwindSafe
-sweep::SweepAxes: !Freeze !Send !Sync !Unpin !UnwindSafe
-sweep::SweepCell: !Freeze !Send !Sync !Unpin !UnwindSafe
-sweep::SweepPlan: !Freeze !Send !Sync !Unpin !UnwindSafe
+10 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+TiffDecodeOutput: !RefUnwindSafe !UnwindSafe
+TiffError: !RefUnwindSafe !UnwindSafe

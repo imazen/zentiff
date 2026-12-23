@@ -28,6 +28,7 @@ use whereat::At;
 use whereat::at;
 
 use crate::alloc_util::AllocPref;
+use crate::decode::pixel_spec;
 use crate::error::TiffError;
 use crate::{TiffDecodeConfig, TiffEncodeConfig, TiffInfo};
 
@@ -102,12 +103,34 @@ static TIFF_DECODE_CAPS: DecodeCapabilities = DecodeCapabilities::new()
     .with_enforces_max_memory(true)
     .with_inventory(cfg!(feature = "inventory"));
 
-/// Pixel formats the TIFF encoder accepts.
-///
-/// Gray, GrayAlpha, RGB, RGBA in u8/u16/f32.
-/// (GrayAlpha is written as Gray + an `ExtraSamples` alpha channel — 2
-/// samples/pixel — not widened to RGBA.)
-static TIFF_ENCODE_DESCRIPTORS: &[PixelFormat] = &[
+// Preserve the preferred display formats first. The remaining native
+// layouts use the same unknown transfer as the decoded raster.
+macro_rules! native_formats {
+    ($($preferred:expr),* $(,)?) => {
+        native_formats!(@complete [$($preferred,)*] I8, I16, I32, I64, U32, U64, F16, F64)
+    };
+    (@complete [$($preferred:expr,)*] $($sample:ident),*) => {
+        &[
+            $($preferred,)*
+            pixel_spec(ChannelOrder::Cmyk, SampleType::U8),
+            pixel_spec(ChannelOrder::Cmyka, SampleType::U8),
+            pixel_spec(ChannelOrder::Cmyk, SampleType::U16),
+            pixel_spec(ChannelOrder::Cmyka, SampleType::U16),
+            pixel_spec(ChannelOrder::Cmyk, SampleType::F32),
+            pixel_spec(ChannelOrder::Cmyka, SampleType::F32),
+            $(
+                pixel_spec(ChannelOrder::Gray, SampleType::$sample),
+                pixel_spec(ChannelOrder::GrayAlpha, SampleType::$sample),
+                pixel_spec(ChannelOrder::Rgb, SampleType::$sample),
+                pixel_spec(ChannelOrder::Rgba, SampleType::$sample),
+                pixel_spec(ChannelOrder::Cmyk, SampleType::$sample),
+                pixel_spec(ChannelOrder::Cmyka, SampleType::$sample),
+            )*
+        ]
+    };
+}
+
+static TIFF_ENCODE_DESCRIPTORS: &[PixelFormat] = native_formats![
     PixelFormat::RGB8_SRGB,
     PixelFormat::RGBA8_SRGB,
     PixelFormat::GRAY8_SRGB,
@@ -146,20 +169,20 @@ static TIFF_ENCODE_DESCRIPTORS: &[PixelFormat] = &[
 
 /// Pixel formats the TIFF decoder can output.
 ///
-/// Covers all standard decode outputs (see `descriptor_for()` in decode.rs).
-static TIFF_DECODE_DESCRIPTORS: &[PixelFormat] = &[
-    crate::decode::pixel_spec(ChannelOrder::Rgb, SampleType::U8),
-    crate::decode::pixel_spec(ChannelOrder::Rgba, SampleType::U8),
-    crate::decode::pixel_spec(ChannelOrder::Gray, SampleType::U8),
-    crate::decode::pixel_spec(ChannelOrder::Rgb, SampleType::U16),
-    crate::decode::pixel_spec(ChannelOrder::Rgba, SampleType::U16),
-    crate::decode::pixel_spec(ChannelOrder::Gray, SampleType::U16),
-    crate::decode::pixel_spec(ChannelOrder::Rgb, SampleType::F32),
-    crate::decode::pixel_spec(ChannelOrder::Rgba, SampleType::F32),
-    crate::decode::pixel_spec(ChannelOrder::Gray, SampleType::F32),
-    crate::decode::pixel_spec(ChannelOrder::GrayAlpha, SampleType::U8),
-    crate::decode::pixel_spec(ChannelOrder::GrayAlpha, SampleType::U16),
-    crate::decode::pixel_spec(ChannelOrder::GrayAlpha, SampleType::F32),
+/// Source-specific packing and ICC profiles are reported by output_info.
+static TIFF_DECODE_DESCRIPTORS: &[PixelFormat] = native_formats![
+    pixel_spec(ChannelOrder::Rgb, SampleType::U8),
+    pixel_spec(ChannelOrder::Rgba, SampleType::U8),
+    pixel_spec(ChannelOrder::Gray, SampleType::U8),
+    pixel_spec(ChannelOrder::Rgb, SampleType::U16),
+    pixel_spec(ChannelOrder::Rgba, SampleType::U16),
+    pixel_spec(ChannelOrder::Gray, SampleType::U16),
+    pixel_spec(ChannelOrder::Rgb, SampleType::F32),
+    pixel_spec(ChannelOrder::Rgba, SampleType::F32),
+    pixel_spec(ChannelOrder::Gray, SampleType::F32),
+    pixel_spec(ChannelOrder::GrayAlpha, SampleType::U8),
+    pixel_spec(ChannelOrder::GrayAlpha, SampleType::U16),
+    pixel_spec(ChannelOrder::GrayAlpha, SampleType::F32),
 ];
 
 // ══════════════════════════════════════════════════════════════════════
@@ -492,7 +515,7 @@ impl TiffCodecEncoder {
             }
             if let Some(max_mem) = limits.max_memory_bytes {
                 let bpp = pixels.format().layout().bytes_per_pixel() as u64;
-                let estimated = pixel_count * bpp;
+                let estimated = pixel_count.saturating_mul(bpp);
                 if estimated > max_mem {
                     return Err(at!(TiffError::from(zencodec::LimitExceeded::Memory {
                         actual: estimated,
@@ -538,6 +561,11 @@ impl zencodec::encode::Encoder for TiffCodecEncoder {
             .map_err(|err| CodecError::of(at!(err)))?;
         let encoded = crate::encode::encode_with_meta(&pixels, &config, &encode_meta, stop)
             .map_err(CodecError::of)?;
+        if let Some(limits) = self.limits {
+            limits
+                .check_output_size(encoded.len() as u64)
+                .map_err(|e| CodecError::of(at!(TiffError::from(e))))?;
+        }
         Ok(EncodeOutput::new(encoded, ImageFormat::Tiff))
     }
 }
@@ -578,10 +606,7 @@ pub(crate) fn lower_metadata(
             )
     });
 
-    let source_icc = match spec.color() {
-        zenpixels::ColorSpace::Icc { profile, .. } => Some(profile),
-        _ => meta.icc_profile.as_ref(),
-    };
+    let source_icc = crate::encode::active_icc(spec).or(meta.icc_profile.as_ref());
     let (source_icc, opaque_icc) = match source_icc {
         Some(profile) if crate::decode::icc_color_space(profile).is_none() => (None, Some(profile)),
         profile => (profile, None),
@@ -593,11 +618,17 @@ pub(crate) fn lower_metadata(
             .filter(|_| allow_profile)
             .map(|profile| profile.to_vec())
     };
+    // TIFF can declare unprofiled inks through PhotometricInterpretation.
+    // There is no RGB transfer or CICP tuple to synthesize for those samples.
     let icc = if source_icc.is_none()
         && meta.cicp.is_none()
         && matches!(
             spec.color(),
-            zenpixels::ColorSpace::Rgb {
+            zenpixels::ColorSpace::Cmyk {
+                icc: None,
+                inverted: false,
+                ..
+            } | zenpixels::ColorSpace::Rgb {
                 transfer: zenpixels::Transfer::Unknown,
                 ..
             } | zenpixels::ColorSpace::Gray {
@@ -810,9 +841,14 @@ impl TiffDecodeJob {
                 // crate-internal decode config so the untrusted-sized decode
                 // buffers honor it.
                 alloc_pref: alloc_pref_from_zencodec(limits.prefer_fallible_allocations),
+                extra_output: self.orientation.bakes(),
+                ..base.clone()
             }
         } else {
-            base.clone()
+            TiffDecodeConfig {
+                extra_output: self.orientation.bakes(),
+                ..base.clone()
+            }
         }
     }
 
@@ -929,7 +965,8 @@ impl<'a> zencodec::decode::DecodeJob<'a> for TiffDecodeJob {
     fn output_info(&self, data: &[u8]) -> Result<OutputInfo, At<CodecError>> {
         let tiff_info = crate::probe(data).map_err(CodecError::of)?;
         let native_format =
-            crate::decode::descriptor_for_info(&tiff_info).map_err(CodecError::of)?;
+            crate::decode::descriptor_for_info(&tiff_info, self.config.inner.native_samples)
+                .map_err(CodecError::of)?;
         let has_alpha = native_format.layout().order().has_alpha_slot();
         // Report the post-orientation output geometry + the transform the
         // decoder will apply. `Preserve` applies nothing (output = stored dims,
@@ -1068,7 +1105,11 @@ impl TiffCodecDecoder<'_> {
         // `Preserve` (default) returns the decoded output unchanged: stored
         // pixels + stored dims + intrinsic EXIF tag. A bake hint physically
         // rotates the buffer and rewrites the reported dims/tag to match.
-        apply_orientation_to_output(decoded, self.orientation)
+        let output = apply_orientation_to_output(decoded, self.orientation)?;
+        if self.orientation.bakes() {
+            stop.check().map_err(|e| at!(TiffError::from(e)))?;
+        }
+        Ok(output)
     }
 }
 
@@ -1086,8 +1127,11 @@ impl zencodec::decode::Decode for TiffCodecDecoder<'_> {
 
 /// Convert a [`TiffInfo`] into a [`zencodec::ImageInfo`].
 pub(crate) fn tiff_info_to_image_info(tiff: &TiffInfo) -> ImageInfo {
-    let has_alpha = crate::decode::descriptor_for_info(tiff)
-        .is_ok_and(|spec| spec.layout().order().has_alpha_slot());
+    let has_alpha = matches!(tiff.extra_samples(), [1 | 2])
+        || matches!(
+            tiff.color_type,
+            crate::TiffColorType::RGBA(_) | crate::TiffColorType::CMYKA(_)
+        );
 
     let orientation = tiff
         .orientation
@@ -1102,9 +1146,12 @@ pub(crate) fn tiff_info_to_image_info(tiff: &TiffInfo) -> ImageInfo {
         .with_alpha(has_alpha)
         .with_orientation(orientation)
         .with_bit_depth(tiff.bit_depth)
-        .with_channel_count(tiff.channels as u8)
         .with_source_encoding_details(TiffSourceEncoding)
         .with_warnings(tiff.metadata_warnings().to_vec());
+
+    if let Ok(count) = u8::try_from(tiff.channels) {
+        info = info.with_channel_count(count);
+    }
 
     // Multi-page TIFF
     if tiff.primary_pages > 1 {

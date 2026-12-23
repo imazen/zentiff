@@ -39,7 +39,7 @@ fn reencode(tiff: &[u8]) -> zentiff::Result<Vec<u8>> {
 ```
 
 `probe` reads image information without decoding pixels. `decode` reads the
-first image and retains its native sample layout. `encode_into` writes to a
+first image in stored orientation. `encode_into` writes to a
 caller-provided buffer. The native encoder defaults to LZW.
 
 ## Images, pages, and regions
@@ -47,15 +47,23 @@ caller-provided buffer. The native encoder defaults to LZW.
 - Decode grayscale, RGB, YCbCr, alpha, and CMYK TIFFs with integer or
   floating-point samples, subject to the format and compression in the file.
   Palette expansion is available with `_palette`. Lab output is unsupported.
-- Encode Gray, GrayAlpha, RGB, and RGBA in u8, u16, or f32. GrayAlpha is written
-  with two samples per pixel. The writer identifies associated and straight
-  alpha through `ExtraSamples`.
+- Gray and RGB preserve signed and unsigned 8/16/32/64-bit integers and
+  IEEE 16/32/64-bit floats. Unsigned 9–15 and 17–31 bit values use
+  right-aligned codes in U16 and U32 words.
+- Use `TiffDecodeConfig::default().with_native_samples(true)` to keep sub-byte
+  codes and CMYK inks. This option rejects layouts requiring conversion,
+  including palettes, YCbCr, WhiteIsZero, and ambiguous extra channels.
+  The default expands sub-byte values to U8, converts inks and YCbCr for
+  display, and omits an unspecified fourth RGB sample.
+- Encode full-width Gray, RGB, and CMYK samples with optional alpha in all
+  eleven numeric types. The writer records associated and straight alpha
+  with `ExtraSamples` and embeds the active ICC profile.
 - Enable `collections` and register `collection::TiffCollectionFactory` with
   zencodec to enumerate pages and SubIFDs, decode an image by ID, or encode a
   multipage TIFF with `collection::encode_pages`.
 - With `collections`, `decode_region` takes a positional `ReadAt` source, a
   zero-based main IFD index, and a rectangle in stored coordinates. It reads
-  intersecting strips or tiles for unsigned 8-bit chunky gray or RGB data
+  intersecting strips or tiles for byte-aligned chunky gray or RGB with optional alpha
   compressed with none, LZW, Deflate, or PackBits.
 
 ## Metadata and limits

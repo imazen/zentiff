@@ -10,6 +10,8 @@ mod extra_samples;
 mod inventory;
 #[path = "metadata.rs"]
 mod metadata;
+#[path = "native.rs"]
+mod native;
 #[path = "operating_points.rs"]
 mod operating_points;
 #[path = "orientation.rs"]
