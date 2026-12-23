@@ -89,6 +89,7 @@ macro_rules! fp_predict {
     };
 }
 
+fp_predict!(fp_predict_f16, u16);
 fp_predict!(fp_predict_f32, f32);
 fp_predict!(fp_predict_f64, f64);
 
@@ -205,6 +206,23 @@ impl ColorType for GrayI32 {
     const SAMPLE_FORMAT: &'static [SampleFormat] = &[SampleFormat::Int];
 
     integer_horizontal_predict!();
+}
+
+// The half sample is a native-endian bit pattern, never converted via f32.
+pub struct Gray16Float;
+impl ColorType for Gray16Float {
+    type Inner = u16;
+    const TIFF_VALUE: PhotometricInterpretation = PhotometricInterpretation::BlackIsZero;
+    const BITS_PER_SAMPLE: &'static [u16] = &[16];
+    const SAMPLE_FORMAT: &'static [SampleFormat] = &[SampleFormat::IEEEFP];
+
+    fn horizontal_predict(_: &[Self::Inner], _: usize, _: &mut Vec<Self::Inner>) {
+        unreachable!("horizontal predictor is not valid for floating-point sample types")
+    }
+
+    fn floating_point_predict(row: &[Self::Inner], samples: usize, result: &mut Vec<u8>) {
+        fp_predict_f16(row, samples, result)
+    }
 }
 
 pub struct Gray32Float;

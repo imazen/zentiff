@@ -13,7 +13,7 @@
 #   pub types (struct/enum/trait/alias)         2
 #   inherent methods                            3
 #   struct fields                               6
-#   trait roster entries (type × trait)        13
+#   trait roster entries (type × trait)        11
 #   auto-trait-complete types                   1
 #
 # per-module pub lines:
@@ -38,7 +38,7 @@ pub internal_params::InternalParams::predictor: core::option::Option<Predictor>
 ## trait impls (7 types)
 
 Compression: TrivialClone
-InternalParams: Clone, Copy, Debug, Default, Forget, Move, TrivialClone
+InternalParams: Clone, Copy, Debug, Default, TrivialClone
 Predictor: TrivialClone
 TiffColorType: TrivialClone
 codec::TiffCustomParams: TrivialClone

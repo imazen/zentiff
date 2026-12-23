@@ -12,8 +12,9 @@ use alloc::vec::Vec;
 use enough::Stop;
 use whereat::at;
 use zenpixels::{
-    AlphaMode, ChannelOrder, ColorOrigin, ColorSpace, IccColorSpace, PixelBuf, PixelFormat,
-    Primaries, RenderingIntent, SampleLayout, SampleType, SignalRange, Transfer, TypedElement,
+    AlphaMode, BitPacking, ChannelOrder, ColorOrigin, ColorSpace, IccColorSpace, PixelBuf,
+    PixelFormat, Primaries, RenderingIntent, SampleLayout, SampleType, SignalRange, StorageSample,
+    Transfer,
 };
 
 use crate::alloc_util::{AllocPref, vec_with_capacity, vec_zeroed};
@@ -118,6 +119,74 @@ impl TiffColorType {
 }
 
 impl TiffInfo {
+    /// Values of the TIFF ExtraSamples tag in stored channel order.
+    pub fn extra_samples(&self) -> &[u16] {
+        &self.extra_samples
+    }
+
+    fn read_layout<R: std::io::Read + std::io::Seek>(
+        decoder: &mut tiff::decoder::Decoder<R>,
+        width: u32,
+        height: u32,
+        color_type: TiffColorType,
+    ) -> Result<Self> {
+        let mut info = Self {
+            width,
+            height,
+            channels: color_type.num_samples(),
+            bit_depth: color_type.bit_depth(),
+            color_type,
+            is_float: false,
+            is_signed: false,
+            metadata_warnings: Vec::new(),
+            icc_profile: None,
+            exif: None,
+            xmp: None,
+            iptc: None,
+            resolution_unit: None,
+            x_resolution: None,
+            y_resolution: None,
+            dpi: None,
+            orientation: None,
+            compression: None,
+            photometric: None,
+            samples_per_pixel: None,
+            page_count: None,
+            page_name: None,
+            extra_samples: Vec::new(),
+            other_inks: false,
+            jpeg_rgb: false,
+            pyramid: false,
+            primary_pages: 0,
+        };
+
+        info.compression = read_u16_tag(decoder, Tag::Compression);
+        info.jpeg_rgb = cfg!(feature = "jpeg")
+            && info.compression == Some(7)
+            && matches!(color_type, TiffColorType::YCbCr(_))
+            && read_u16_tag(decoder, Tag::PlanarConfiguration) != Some(2);
+        info.photometric = read_u16_tag(decoder, Tag::PhotometricInterpretation);
+        info.samples_per_pixel = read_u16_tag(decoder, Tag::SamplesPerPixel);
+        info.channels = info.samples_per_pixel.unwrap_or(1);
+        info.extra_samples = decoder
+            .find_tag_unsigned_vec::<u16>(Tag::ExtraSamples)
+            .map_err(|e| at!(TiffError::from_tiff(e)))?
+            .unwrap_or_default();
+        let formats = decoder
+            .find_tag_unsigned_vec::<u16>(Tag::SampleFormat)
+            .map_err(|e| at!(TiffError::from_tiff(e)))?
+            .unwrap_or_default();
+        // SGILog decompresses directly into IEEE single precision.
+        info.is_float =
+            formats.first() == Some(&3) || matches!(info.compression, Some(34676 | 34677));
+        info.is_signed = !info.is_float && formats.first() == Some(&2);
+        if matches!(color_type, TiffColorType::CMYK(_) | TiffColorType::CMYKA(_)) {
+            info.other_inks = read_u16_tag(decoder, Tag::Unknown(332)).unwrap_or(1) != 1
+                || read_u16_tag(decoder, Tag::Unknown(334)).unwrap_or(4) != 4;
+        }
+        Ok(info)
+    }
+
     /// Warnings about embedded metadata that could not be read or retained.
     pub fn metadata_warnings(&self) -> &[String] {
         &self.metadata_warnings
@@ -186,6 +255,8 @@ pub struct TiffInfo {
     pub page_name: Option<alloc::string::String>,
     /// Explicit ExtraSamples values, in sample order.
     extra_samples: Vec<u16>,
+    other_inks: bool,
+    jpeg_rgb: bool,
     pub(crate) pyramid: bool,
     pub(crate) primary_pages: u32,
 }
@@ -223,6 +294,8 @@ pub struct TiffDecodeConfig {
     /// [`AllocPref::CodecDefault`] (existing behavior) on every public
     /// constructor, so the direct `decode()` API is unchanged.
     pub(crate) alloc_pref: AllocPref,
+    pub(crate) native_samples: bool,
+    pub(crate) extra_output: bool,
 }
 
 impl TiffDecodeConfig {
@@ -241,7 +314,19 @@ impl TiffDecodeConfig {
             max_width: None,
             max_height: None,
             alloc_pref: AllocPref::CodecDefault,
+            native_samples: false,
+            extra_output: false,
         }
+    }
+
+    /// Require the stored sample values and channel roles. Unpack short unsigned
+    /// codes into the low bits of each word and retain CMYK inks. Return
+    /// [`TiffError::UnsupportedFeature`] for layouts requiring conversion or
+    /// ambiguous channel roles. This does not undo lossy compression.
+    #[must_use]
+    pub const fn with_native_samples(mut self, native: bool) -> Self {
+        self.native_samples = native;
+        self
     }
 
     /// Set maximum pixel count (width * height).
@@ -333,6 +418,8 @@ impl Default for TiffDecodeConfig {
             max_width: None,
             max_height: None,
             alloc_pref: AllocPref::CodecDefault,
+            native_samples: false,
+            extra_output: false,
         }
     }
 }
@@ -541,23 +628,6 @@ fn extract_metadata<R: std::io::Read + std::io::Seek>(
     // Orientation
     info.orientation = read_u16_tag(decoder, Tag::Orientation);
 
-    // Image properties
-    info.compression = read_u16_tag(decoder, Tag::Compression);
-    info.photometric = read_u16_tag(decoder, Tag::PhotometricInterpretation);
-    info.samples_per_pixel = read_u16_tag(decoder, Tag::SamplesPerPixel);
-    info.extra_samples = decoder
-        .find_tag(Tag::ExtraSamples)
-        .ok()
-        .flatten()
-        .and_then(|v| v.into_u16_vec().ok())
-        .unwrap_or_default();
-    let sample_format = decoder
-        .get_tag_u16_vec(Tag::SampleFormat)
-        .ok()
-        .and_then(|formats| formats.first().copied());
-    info.is_float = sample_format == Some(3);
-    info.is_signed = sample_format == Some(2);
-
     // Page name
     info.page_name = read_ascii_tag(decoder, TAG_PAGE_NAME);
 }
@@ -589,35 +659,7 @@ pub fn probe(data: &[u8]) -> Result<TiffInfo> {
                 .map_err(|e| at!(TiffError::from_tiff(e)))?,
         );
 
-        let mut info = TiffInfo {
-            width,
-            height,
-            channels: color_type.num_samples(),
-            bit_depth: color_type.bit_depth(),
-            color_type,
-            // Cannot determine float/signed without reading; probe defaults to false.
-            is_float: false,
-            is_signed: false,
-            metadata_warnings: Vec::new(),
-            icc_profile: None,
-            exif: None,
-            xmp: None,
-            iptc: None,
-            resolution_unit: None,
-            x_resolution: None,
-            y_resolution: None,
-            dpi: None,
-            orientation: None,
-            compression: None,
-            photometric: None,
-            samples_per_pixel: None,
-            page_count: None,
-            page_name: None,
-            extra_samples: Vec::new(),
-            pyramid: false,
-            primary_pages: 0,
-        };
-
+        let mut info = TiffInfo::read_layout(&mut decoder, width, height, color_type)?;
         extract_metadata(&mut decoder, &mut info, metadata_limit);
         summarize_pages(&mut decoder, &mut info, true);
 
@@ -634,25 +676,13 @@ pub fn probe(data: &[u8]) -> Result<TiffInfo> {
 
 /// Decode the first frame of a TIFF file to pixels.
 ///
-/// Supports all color types and sample depths that the `tiff` crate can decode:
-/// Gray, GrayAlpha, RGB, RGBA, CMYK, YCbCr, Palette — in u8, u16, u32, u64,
-/// i8, i16, i32, i64, f16, f32, f64.
-///
-/// The output pixel format depends on the source:
-/// - Gray/GrayAlpha 8-bit → Gray8/GrayAlpha8
-/// - Gray/GrayAlpha 16-bit → Gray16/GrayAlpha16
-/// - Gray/GrayAlpha float → GrayF32/GrayAlphaF32
-/// - RGB/RGBA 8-bit → RGB8/RGBA8
-/// - RGB/RGBA 16-bit → RGB16/RGBA16
-/// - RGB/RGBA float → RGBF32/RGBAF32
-/// - CMYK/CMYKA 8-bit → RGBA8 (converted)
-/// - CMYK/CMYKA 16-bit → RGBA16 (converted)
-/// - CMYK/CMYKA float → RGBAF32 (converted)
-/// - Palette → RGB8 or RGBA8 (expanded)
-/// - All other high-depth integer types are widened to the next supported depth.
-///
-/// The `cancel` signal is checked before the decode; pass `&Unstoppable` when
-/// cancellation is not needed.
+/// Gray and RGB (with optional alpha) retain their integer or IEEE sample
+/// type. Unsigned 9–15 and 17–31 bit samples use right-aligned codes.
+/// By default sub-byte codes expand to U8, CMYK converts to RGBA, YCbCr
+/// converts to RGB, palettes expand to RGB8 with the palette feature, and
+/// an unspecified fourth RGB sample is omitted. Use
+/// [`TiffDecodeConfig::with_native_samples`] to forbid these conversions.
+/// Orientation is reported without reordering pixels.
 #[track_caller]
 // TODO: migrate to Decoder::open() + next_image() when tiff 0.12 releases
 pub fn decode(
@@ -713,49 +743,23 @@ pub(crate) fn decode_selected(
 
         // Check limits before allocating.
         let output_bpp = output_bytes_per_pixel(color_type);
-        let peak_factor = decode_peak_factor(color_type);
+        let planar = read_u16_tag(&mut decoder, Tag::PlanarConfiguration) == Some(2);
+        let peak_factor = if planar || config.extra_output {
+            2
+        } else {
+            decode_peak_factor(color_type)
+        };
         config.validate(width, height, output_bpp as u32, peak_factor)?;
 
         // Extract metadata before decoding pixels, because image reading
         // repositions the stream and may interfere with tag reads.
-        let mut info = TiffInfo {
-            width,
-            height,
-            channels: color_type.num_samples(),
-            bit_depth: color_type.bit_depth(),
-            color_type,
-            is_float: false,
-            is_signed: false,
-            metadata_warnings: Vec::new(),
-            icc_profile: None,
-            exif: None,
-            xmp: None,
-            iptc: None,
-            resolution_unit: None,
-            x_resolution: None,
-            y_resolution: None,
-            dpi: None,
-            orientation: None,
-            compression: None,
-            photometric: None,
-            samples_per_pixel: None,
-            page_count: None,
-            page_name: None,
-            extra_samples: Vec::new(),
-            pyramid: false,
-            primary_pages: 0,
-        };
-
+        let mut info = TiffInfo::read_layout(&mut decoder, width, height, color_type)?;
         extract_metadata(&mut decoder, &mut info, metadata_limit);
         if first_ifd.is_none() {
             summarize_pages(&mut decoder, &mut info, false);
         }
 
-        if info.extra_samples.len() > 1 {
-            return Err(at!(TiffError::UnsupportedFeature(
-                "TIFF has multiple extra samples".into()
-            )));
-        }
+        let mut descriptor = descriptor_for_info(&info, config.native_samples)?;
 
         // image-tiff decodes old-style JPEG, but zentiff does not take it yet: its tables sit
         // at offsets the inventory's IFD walk cannot yet locate (zenmeta's `jpeg_table` rule,
@@ -779,6 +783,10 @@ pub(crate) fn decode_selected(
         }
         // YCbCr samples from image-tiff need converting; zenjpeg already returned RGB, so its
         // pages never read YCbCrCoefficients / ReferenceBlackWhite.
+        if info.jpeg_rgb && jpeg.is_none() {
+            info.jpeg_rgb = false;
+            descriptor = descriptor_for_info(&info, config.native_samples)?;
+        }
         let ycbcr = match color_type {
             TiffColorType::YCbCr(bits) if jpeg.as_ref().is_none_or(|(_, planes)| *planes > 1) => {
                 Some(YCbCrToRgb::from_tags(&mut decoder, bits)?)
@@ -807,20 +815,25 @@ pub(crate) fn decode_selected(
                 // Use read_image_to_buffer instead of read_image to support planar
                 // images. read_image() only reads the first plane for planar TIFFs
                 // (known bug).
-                let layout = decoder
-                    .image_buffer_layout()
-                    .map_err(|e| at!(TiffError::from_tiff(e)))?;
                 let mut result = tiff::decoder::DecodingResult::U8(Vec::new());
-                decoder
+                let layout = decoder
                     .read_image_to_buffer(&mut result)
                     .map_err(|e| at!(TiffError::from_tiff(e)))?;
+                if result.as_buffer(0).byte_len() != layout.complete_len {
+                    return Err(at!(TiffError::LimitExceeded(
+                        "cannot fit all TIFF planes".into()
+                    )));
+                }
                 (result, layout.planes)
             }
         };
 
         let (is_float, is_signed) = result_format_flags(&result);
-        info.is_float = is_float;
-        info.is_signed = is_signed;
+        if (is_float, is_signed) != (info.is_float, info.is_signed) {
+            return Err(at!(TiffError::UnsupportedFeature(
+                "decoded sample type disagrees with TIFF SampleFormat".into()
+            )));
+        }
 
         #[cfg(feature = "_palette")]
         let color_map = decoder
@@ -832,10 +845,10 @@ pub(crate) fn decode_selected(
         #[cfg(not(feature = "_palette"))]
         let color_map: Option<Vec<u16>> = None;
 
-        Ok((info, result, num_planes, color_map, ycbcr))
+        Ok((info, result, num_planes, color_map, ycbcr, descriptor))
     }));
 
-    let (info, mut result, num_planes, color_map, ycbcr) = match guarded {
+    let (info, mut result, num_planes, color_map, ycbcr, descriptor) = match guarded {
         Ok(inner) => inner?,
         Err(_) => {
             return Err(at!(TiffError::Decode(
@@ -848,6 +861,34 @@ pub(crate) fn decode_selected(
     let height = info.height;
     let color_type = info.color_type;
 
+    // Each planar scanline has its own final padding byte. Unpack the
+    // planes as consecutive single-channel rows before interleaving.
+    if info.bit_depth < 8
+        && !matches!(color_type, TiffColorType::Palette(_))
+        && let tiff::decoder::DecodingResult::U8(packed) = result
+    {
+        let (rows, channels) = if num_planes > 1 {
+            let planes = u32::try_from(num_planes).map_err(|_| at!(TiffError::IntSizeOverflow))?;
+            (
+                height
+                    .checked_mul(planes)
+                    .ok_or_else(|| at!(TiffError::IntSizeOverflow))?,
+                1,
+            )
+        } else {
+            (height, color_type.num_samples())
+        };
+        let values = unpack_subbyte(
+            &packed,
+            (width, rows, channels),
+            info.bit_depth,
+            !config.native_samples,
+            config.alloc_pref,
+            cancel,
+        )?;
+        result = tiff::decoder::DecodingResult::U8(values);
+    }
+
     // For planar images, interleave planes into contiguous pixel data.
     if num_planes > 1 {
         result = interleave_planes(
@@ -857,6 +898,7 @@ pub(crate) fn decode_selected(
             num_planes,
             color_type,
             config.alloc_pref,
+            cancel,
         )?;
     }
 
@@ -864,14 +906,14 @@ pub(crate) fn decode_selected(
         ycbcr.convert(&mut result)?;
     }
 
-    if info.extra_samples == [1] && matches!(color_type, TiffColorType::CMYKA(_)) {
-        // The CMYK-to-RGB conversion assumes unassociated ink values.
-        return Err(at!(TiffError::UnsupportedFeature(
-            "CMYK with associated (premultiplied) alpha".into()
-        )));
-    }
-
-    let pixels = convert_to_pixel_buffer(&info, result, color_map.as_deref(), config.alloc_pref)?;
+    let pixels = convert_to_pixel_buffer(
+        &info,
+        result,
+        color_map.as_deref(),
+        config.alloc_pref,
+        descriptor,
+        cancel,
+    )?;
 
     let mut pixels = if let Some(icc) = &info.icc_profile {
         let source = match &pixels.format().color() {
@@ -886,7 +928,8 @@ pub(crate) fn decode_selected(
     if matches!(
         pixels.format().layout().sample(),
         SampleType::U8 | SampleType::U16
-    ) && let Ok(depth) = zenpixels::sample::ExactDepth::measure(&pixels.as_view())
+    ) && pixels.format().layout().packing().is_full()
+        && let Ok(depth) = zenpixels::sample::ExactDepth::measure(&pixels.as_view())
     {
         pixels.assume_claims(pixels.attached_claims().with_depth(depth));
     }
@@ -932,6 +975,7 @@ type Decoded = (
     usize,
     Option<Vec<u16>>,
     Option<YCbCrToRgb>,
+    PixelFormat,
 );
 
 /// YCbCr to RGB conversion of TIFF 6.0 section 21, as libtiff's RGBA
@@ -1054,7 +1098,6 @@ fn result_format_flags(result: &tiff::decoder::DecodingResult) -> (bool, bool) {
     }
 }
 
-/// Compute the output bytes per pixel for limit checking.
 /// Fixed per-decode scratch (image-tiff decoder state, predictor rows, strip
 /// staging) added on top of the per-pixel peak. The measured intercept was
 /// ~350 KiB (benchmarks/tiff_decode_mem_2026-06-23.tsv); 512 KiB is a small
@@ -1062,12 +1105,9 @@ fn result_format_flags(result: &tiff::decoder::DecodingResult) -> (bool, bool) {
 /// a 1 MiB cap (the fixed cost must not, on its own, exhaust a sane budget).
 const DECODE_SCRATCH_BYTES: u64 = 1 << 19;
 
-/// Measured peak-working-set multiplier over the output buffer for decoding a
-/// `ct` image (heaptrack sweep, 2026-06-23). The 8-bit interleaved formats let
-/// image-tiff's `U8` decode buffer be *moved* into the output (`bytemuck`
-/// zero-copy cast) → ~1× output. Every other path — CMYK→RGBA, palette→RGB,
-/// 16-bit/float widening, sub-byte unpack — allocates a fresh converted output
-/// while image-tiff's source buffer is still live → ~2× output.
+/// Keep the existing conservative two-buffer budget for wide samples
+/// and conversions. Planar reads and orientation baking also need two
+/// buffers, even on the direct 8-bit path.
 fn decode_peak_factor(ct: TiffColorType) -> u64 {
     use self::TiffColorType::{Gray, GrayA, RGB, RGBA};
     match ct {
@@ -1078,9 +1118,9 @@ fn decode_peak_factor(ct: TiffColorType) -> u64 {
 
 fn output_bytes_per_pixel(ct: TiffColorType) -> usize {
     let channels = match ct {
-        TiffColorType::CMYK(_) | TiffColorType::CMYKA(_) => 4, // converted to RGBA
-        TiffColorType::Palette(_) => 3,                        // expanded to RGB
-        TiffColorType::Multiband { num_samples: 2, .. } => 2,  // GrayAlpha
+        TiffColorType::CMYKA(_) => 5,   // count all source inks and alpha
+        TiffColorType::Palette(_) => 3, // expanded to RGB
+        TiffColorType::Multiband { num_samples: 2, .. } => 2, // GrayAlpha
         _ => ct.num_samples() as usize,
     };
     let bytes_per_channel = match ct.bit_depth() {
@@ -1101,7 +1141,9 @@ pub(crate) const fn pixel_spec(order: ChannelOrder, sample: SampleType) -> Pixel
     } else {
         AlphaMode::None
     };
-    let color = if order.is_gray_family() {
+    let color = if order.is_cmyk_family() {
+        ColorSpace::cmyk(false, alpha, None)
+    } else if order.is_gray_family() {
         ColorSpace::gray(Transfer::Unknown, SignalRange::Full, alpha, None)
     } else {
         ColorSpace::rgb(
@@ -1115,55 +1157,126 @@ pub(crate) const fn pixel_spec(order: ChannelOrder, sample: SampleType) -> Pixel
     PixelFormat::new_const(SampleLayout::new(sample, order), color)
 }
 
-pub(crate) fn descriptor_for(ct: TiffColorType, is_float: bool) -> PixelFormat {
-    let order = match ct {
-        TiffColorType::Gray(_) | TiffColorType::Multiband { num_samples: 1, .. } => {
-            ChannelOrder::Gray
-        }
-        TiffColorType::GrayA(_) | TiffColorType::Multiband { num_samples: 2, .. } => {
-            ChannelOrder::GrayAlpha
-        }
-        TiffColorType::RGB(_)
-        | TiffColorType::YCbCr(_)
-        | TiffColorType::Palette(_)
-        | TiffColorType::Multiband { num_samples: 3, .. } => ChannelOrder::Rgb,
-        _ => ChannelOrder::Rgba,
-    };
-    let sample = match ct {
-        TiffColorType::Palette(_) => SampleType::U8,
-        _ if ct.bit_depth() <= 8 => SampleType::U8,
-        _ if is_float => SampleType::F32,
-        _ => SampleType::U16,
-    };
-    pixel_spec(order, sample)
-}
-
-pub(crate) fn descriptor_for_info(info: &TiffInfo) -> Result<PixelFormat> {
-    let mut spec = descriptor_for(info.color_type, info.is_float);
-    let invalid_format = |error: whereat::At<zenpixels::ColorError>| {
-        at!(TiffError::Buffer(zenpixels::BufferError::InvalidFormat(
-            *error.error()
+/// Determine storage only after validating the physical channel roles.
+/// A signed partial word would require sign extension, which the unpacker
+/// does not perform.
+fn descriptor_for(
+    ct: TiffColorType,
+    float: bool,
+    signed: bool,
+    native: bool,
+) -> Result<PixelFormat> {
+    use TiffColorType::*;
+    let bits = ct.bit_depth();
+    let unsupported = || {
+        at!(TiffError::UnsupportedFeature(alloc::format!(
+            "unsupported TIFF samples for {ct:?} (float={float}, signed={signed}, native={native})"
         )))
     };
-    spec = match info.extra_samples.as_slice() {
-        [] => spec,
-        // image-tiff discards an unspecified extra on RGB. The decoded
-        // raster is RGB, even though each stored pixel occupies four samples.
-        [0] if info.photometric == Some(2) && info.samples_per_pixel == Some(4) => spec,
-        [1 | 2] if spec.layout().order().has_alpha_slot() => spec
-            .with_alpha(if info.extra_samples[0] == 1 {
-                AlphaMode::Premultiplied
-            } else {
-                AlphaMode::Straight
-            })
-            .map_err(invalid_format)?,
-        _ => {
+    let sample = match (bits, float, signed) {
+        (16, true, false) => SampleType::F16,
+        (32, true, false) => SampleType::F32,
+        (64, true, false) => SampleType::F64,
+        (8, false, true) => SampleType::I8,
+        (16, false, true) => SampleType::I16,
+        (32, false, true) => SampleType::I32,
+        (64, false, true) => SampleType::I64,
+        (1..=8, false, false) => SampleType::U8,
+        (9..=16, false, false) => SampleType::U16,
+        (17..=32, false, false) => SampleType::U32,
+        (64, false, false) => SampleType::U64,
+        _ => return Err(unsupported()),
+    };
+    let order = match ct {
+        Gray(_) => ChannelOrder::Gray,
+        GrayA(_) | Multiband { num_samples: 2, .. } => ChannelOrder::GrayAlpha,
+        RGB(_) => ChannelOrder::Rgb,
+        RGBA(_) => ChannelOrder::Rgba,
+        CMYK(_) if native => ChannelOrder::Cmyk,
+        CMYKA(_) if native => ChannelOrder::Cmyka,
+        CMYK(_) | CMYKA(_) => {
+            let display = match sample {
+                SampleType::I8 | SampleType::U8 if bits == 8 => SampleType::U8,
+                SampleType::U16 if bits == 16 => SampleType::U16,
+                SampleType::F32 => SampleType::F32,
+                _ => return Err(unsupported()),
+            };
+            return Ok(pixel_spec(ChannelOrder::Rgba, display));
+        }
+        Palette(1..=16) if !native && !float && !signed => {
+            return Ok(pixel_spec(ChannelOrder::Rgb, SampleType::U8));
+        }
+        YCbCr(8..=16) if !native && !float && !signed => ChannelOrder::Rgb,
+        _ => return Err(unsupported()),
+    };
+    Ok(pixel_spec(order, sample))
+}
+
+pub(crate) fn descriptor_for_info(info: &TiffInfo, native: bool) -> Result<PixelFormat> {
+    use TiffColorType::*;
+    let ct = info.color_type;
+    let bits = info.bit_depth;
+    let extras = info.extra_samples();
+    let unsupported = || {
+        at!(TiffError::UnsupportedFeature(alloc::format!(
+            "TIFF {ct:?} with {} samples and ExtraSamples {extras:?}",
+            info.channels
+        )))
+    };
+    if !cfg!(feature = "_palette") && matches!(ct, Palette(_)) {
+        return Err(at!(TiffError::UnsupportedFeature(
+            "palette TIFF decoding requires the `_palette` feature".into()
+        )));
+    }
+    // WhiteIsZero and SGILog are transformed inside the backend.
+    if native && matches!(info.photometric, Some(0 | 32844 | 32845)) {
+        return Err(at!(TiffError::UnsupportedFeature(
+            "photometric conversion required".into()
+        )));
+    }
+    if info.other_inks {
+        return Err(at!(TiffError::UnsupportedFeature(
+            "non-CMYK separations".into()
+        )));
+    }
+    // The display path accepts one unspecified fourth RGB sample. The
+    // backend has already omitted that slot in the chunky RGB readout.
+    let padding = !native && matches!(ct, RGB(_)) && info.channels == 4 && extras == [0];
+    if !padding && info.channels != ct.num_samples() {
+        return Err(unsupported());
+    }
+    match (ct, extras) {
+        (CMYKA(_), [1]) if !native => {
             return Err(at!(TiffError::UnsupportedFeature(
-                "TIFF ExtraSamples layout is unsupported".into()
+                "CMYK with associated (premultiplied) alpha".into()
             )));
         }
-    };
-    descriptor_with_icc(spec, info.color_type, info.icc_profile.as_deref())
+        (RGBA(_) | GrayA(_) | CMYKA(_) | Multiband { num_samples: 2, .. }, [1 | 2]) => {}
+        (Multiband { .. }, _) => return Err(unsupported()),
+        (RGBA(_) | GrayA(_) | CMYKA(_), []) if native => return Err(unsupported()),
+        (_, []) => {}
+        (_, [0]) if padding => {}
+        _ => return Err(unsupported()),
+    }
+    let mut spec = descriptor_for(ct, info.is_float, info.is_signed, native)?;
+    // The calibrated YCbCr conversion scales to the full output range.
+    // Chunky 12-bit JPEG instead yields right-aligned RGB codes directly.
+    let scaled = matches!(ct, Palette(_))
+        || (bits < 8 && !native)
+        || (matches!(ct, YCbCr(_)) && !info.jpeg_rgb);
+    if !scaled && bits < spec.layout().sample().bits() {
+        let layout = spec
+            .layout()
+            .try_with_packing(BitPacking::lsb(bits).ok_or_else(unsupported)?)
+            .map_err(|_| unsupported())?;
+        spec = PixelFormat::new(layout, spec.color().clone()).map_err(|_| unsupported())?;
+    }
+    if extras == [1] {
+        spec = spec
+            .with_alpha(AlphaMode::Premultiplied)
+            .map_err(|_| unsupported())?;
+    }
+    descriptor_with_icc(spec, ct, info.icc_profile.as_deref())
 }
 
 fn descriptor_with_icc(
@@ -1174,6 +1287,7 @@ fn descriptor_with_icc(
     let Some(icc) = icc else { return Ok(spec) };
     let layout = spec.layout();
     let compatible = match icc_color_space(icc) {
+        Some(IccColorSpace::Cmyk) => layout.order().is_cmyk_family(),
         Some(IccColorSpace::Gray) => layout.order().is_gray_family(),
         Some(IccColorSpace::Rgb) => {
             layout.order().is_rgb_family()
@@ -1222,48 +1336,47 @@ fn convert_to_pixel_buffer(
     #[cfg(feature = "_palette")] color_map: Option<&[u16]>,
     #[cfg(not(feature = "_palette"))] _color_map: Option<&[u16]>,
     alloc_pref: AllocPref,
+    descriptor: PixelFormat,
+    cancel: &dyn Stop,
 ) -> Result<PixelBuf> {
     let (width, height, color_type) = (info.width, info.height, info.color_type);
-    let descriptor = descriptor_for_info(info)?;
+
     match color_type {
         #[cfg(feature = "_palette")]
         TiffColorType::Palette(bits) => {
             let map = color_map
                 .ok_or_else(|| at!(TiffError::Decode("palette image missing color map".into())))?;
-            expand_palette(width, height, bits, result, map, alloc_pref)
+            expand_palette(
+                (width, height),
+                bits,
+                result,
+                map,
+                alloc_pref,
+                cancel,
+                descriptor,
+            )
         }
-        #[cfg(not(feature = "_palette"))]
-        TiffColorType::Palette(_) => Err(at!(TiffError::UnsupportedFeature(
-            "palette TIFF decoding requires the `_palette` feature \
-                 (blocked on tiff crate 0.12+ release)"
-                .into(),
-        ))),
-        TiffColorType::CMYK(_) => {
-            convert_cmyk(width, height, color_type, result, false, alloc_pref)
+        TiffColorType::CMYK(_) if !descriptor.layout().order().is_cmyk_family() => {
+            convert_cmyk(width, height, result, false, alloc_pref, cancel)
         }
-        TiffColorType::CMYKA(_) => {
-            convert_cmyk(width, height, color_type, result, true, alloc_pref)
+        TiffColorType::CMYKA(_) if !descriptor.layout().order().is_cmyk_family() => {
+            convert_cmyk(width, height, result, true, alloc_pref, cancel)
         }
-        _ => result_to_buffer(width, height, color_type, result, descriptor, alloc_pref),
+        _ => result_to_buffer(width, height, result, descriptor),
     }
 }
 
-fn adopt_samples<T: TypedElement>(
+fn adopt_samples<T: StorageSample>(
     samples: Vec<T>,
     width: u32,
     height: u32,
     spec: PixelFormat,
 ) -> Result<PixelBuf> {
-    PixelBuf::from_typed(samples, width, height, spec).map_err(|err| err.map_error(TiffError::from))
+    PixelBuf::from_samples(samples, width, height, spec)
+        .map_err(|err| err.map_error(TiffError::from))
 }
 
-/// Unpack sub-byte samples (1, 2, 4, 6-bit) packed into bytes to one byte per sample.
-///
-/// The tiff crate returns packed data for sub-8-bit depths: e.g., 8 pixels per byte
-/// A packed sub-byte buffer must hold every byte-padded row the IFD dims
-/// imply; the sub-byte unpackers slice rows unchecked after this passes.
-/// Untrusted dims × a short strip buffer used to index-panic instead of
-/// erroring (zenextras#3).
+/// Check every byte-padded row before slicing the packed buffer.
 fn check_packed_len(packed: &[u8], packed_row_bytes: usize, height: u32) -> Result<()> {
     let needed = packed_row_bytes
         .checked_mul(height as usize)
@@ -1280,27 +1393,25 @@ fn check_packed_len(packed: &[u8], packed_row_bytes: usize, height: u32) -> Resu
     Ok(())
 }
 
-/// for 1-bit, 4 pixels per byte for 2-bit, etc. Each row is padded to byte boundary.
-/// This function expands to one sample per byte, scaled to full 0-255 range.
+/// Expand byte-padded TIFF rows, optionally scaling the codes for display.
 fn unpack_subbyte(
     packed: &[u8],
-    width: u32,
-    height: u32,
+    (width, height, num_channels): (u32, u32, u16),
     bits: u8,
-    num_channels: u16,
+    scale: bool,
     alloc_pref: AllocPref,
+    cancel: &dyn Stop,
 ) -> Result<Vec<u8>> {
-    let samples_per_row = width as usize * num_channels as usize;
-    let pixel_count = samples_per_row * height as usize;
-    // Full-image sample buffer sized from the (untrusted) IFD dims → fallible.
-    let mut out = vec_with_capacity(alloc_pref, true, pixel_count)?;
+    let samples_per_row = channel_buf_len(width as usize, num_channels as usize)?;
+    let pixel_count = channel_buf_len(samples_per_row, height as usize)?;
 
     // Scale factor: map max value for this bit depth to 255
     let max_val = (1u16 << bits) - 1;
 
-    let bits_per_row = samples_per_row * bits as usize;
+    let bits_per_row = channel_buf_len(samples_per_row, bits as usize)?;
     let packed_row_bytes = bits_per_row.div_ceil(8);
     check_packed_len(packed, packed_row_bytes, height)?;
+    let mut out = vec_with_capacity(alloc_pref, true, pixel_count)?;
 
     for row in 0..height as usize {
         let row_start = row * packed_row_bytes;
@@ -1308,6 +1419,9 @@ fn unpack_subbyte(
 
         let mut bit_offset = 0usize;
         for _ in 0..samples_per_row {
+            if out.len() % 16384 == 0 {
+                cancel.check().map_err(|e| at!(TiffError::from(e)))?;
+            }
             let byte_idx = bit_offset / 8;
             let bit_in_byte = bit_offset % 8;
 
@@ -1326,7 +1440,7 @@ fn unpack_subbyte(
 
             // Scale to 0-255
             let scaled = (raw as u16 * 255).checked_div(max_val).unwrap_or(0) as u8;
-            out.push(scaled);
+            out.push(if scale { scaled } else { raw });
 
             bit_offset += bits as usize;
         }
@@ -1345,250 +1459,79 @@ fn interleave_planes(
     width: u32,
     height: u32,
     num_planes: usize,
-    _color_type: TiffColorType,
-    alloc_pref: AllocPref,
+    color: TiffColorType,
+    pref: AllocPref,
+    cancel: &dyn Stop,
 ) -> Result<tiff::decoder::DecodingResult> {
     use tiff::decoder::DecodingResult as DR;
-
-    // Full-image interleave scratch sized from the (untrusted) IFD dims →
-    // default fallible.
-    const SITE_FALLIBLE: bool = true;
-
-    // plane_size * num_planes, overflow-guarded (defensive against an inflated
-    // SamplesPerPixel under a small width*height).
-    let interleaved_len = |plane_size: usize| -> Result<usize> {
-        plane_size.checked_mul(num_planes).ok_or_else(|| {
-            at!(TiffError::LimitExceeded(alloc::format!(
-                "planar buffer size overflow: {plane_size} * {num_planes}"
-            )))
-        })
-    };
-
-    match result {
-        DR::U8(data) => {
-            let plane_size = width as usize * height as usize;
-            let total = interleaved_len(plane_size)?;
-            if data.len() < total {
-                // Only got partial planes — return what we have (single-plane fallback)
-                return Ok(DR::U8(data));
-            }
-            let mut interleaved = vec_with_capacity(alloc_pref, SITE_FALLIBLE, total)?;
-            for pixel in 0..plane_size {
-                for plane in 0..num_planes {
-                    interleaved.push(data[plane * plane_size + pixel]);
-                }
-            }
-            Ok(DR::U8(interleaved))
-        }
-        DR::U16(data) => {
-            let plane_size = width as usize * height as usize;
-            let total = interleaved_len(plane_size)?;
-            if data.len() < total {
-                return Ok(DR::U16(data));
-            }
-            let mut interleaved = vec_with_capacity(alloc_pref, SITE_FALLIBLE, total)?;
-            for pixel in 0..plane_size {
-                for plane in 0..num_planes {
-                    interleaved.push(data[plane * plane_size + pixel]);
-                }
-            }
-            Ok(DR::U16(interleaved))
-        }
-        DR::U32(data) => {
-            let plane_size = width as usize * height as usize;
-            let total = interleaved_len(plane_size)?;
-            if data.len() < total {
-                return Ok(DR::U32(data));
-            }
-            let mut interleaved = vec_with_capacity(alloc_pref, SITE_FALLIBLE, total)?;
-            for pixel in 0..plane_size {
-                for plane in 0..num_planes {
-                    interleaved.push(data[plane * plane_size + pixel]);
-                }
-            }
-            Ok(DR::U32(interleaved))
-        }
-        DR::I8(data) => {
-            let plane_size = width as usize * height as usize;
-            let total = interleaved_len(plane_size)?;
-            if data.len() < total {
-                return Ok(DR::I8(data));
-            }
-            let mut interleaved = vec_with_capacity(alloc_pref, SITE_FALLIBLE, total)?;
-            for pixel in 0..plane_size {
-                for plane in 0..num_planes {
-                    interleaved.push(data[plane * plane_size + pixel]);
-                }
-            }
-            Ok(DR::I8(interleaved))
-        }
-        // Other types are uncommon in planar configs; pass through
-        other => Ok(other),
+    if num_planes != usize::from(color.num_samples()) {
+        return Err(at!(TiffError::UnsupportedFeature(
+            "unrepresented TIFF planes".into()
+        )));
     }
+    let pixels = channel_buf_len(width as usize, height as usize)?;
+    let total = channel_buf_len(pixels, num_planes)?;
+    fn weave<T: Copy>(
+        data: Vec<T>,
+        pixels: usize,
+        total: usize,
+        pref: AllocPref,
+        cancel: &dyn Stop,
+    ) -> Result<Vec<T>> {
+        if data.len() != total || pixels == 0 {
+            return Err(at!(TiffError::Decode(
+                "inconsistent TIFF plane lengths".into()
+            )));
+        }
+        let mut out = vec_with_capacity(pref, true, total)?;
+        for i in 0..pixels {
+            if i % 8192 == 0 {
+                cancel.check().map_err(|e| at!(TiffError::from(e)))?;
+            }
+            for plane in data.chunks_exact(pixels) {
+                out.push(plane[i]);
+            }
+        }
+        Ok(out)
+    }
+    macro_rules! interleave {
+        ($($variant:ident),*) => {
+            match result {
+                $(DR::$variant(v) => Ok(DR::$variant(weave(v, pixels, total, pref, cancel)?)),)*
+            }
+        };
+    }
+    interleave!(U8, U16, U32, U64, I8, I16, I32, I64, F16, F32, F64)
 }
 
-/// Convert a DecodingResult to raw bytes matching the target descriptor.
-///
-/// Handles sub-byte unpacking, type conversion, and channel count adjustment.
-#[track_caller]
 fn result_to_buffer(
     width: u32,
     height: u32,
-    color_type: TiffColorType,
     result: tiff::decoder::DecodingResult,
     descriptor: PixelFormat,
-    alloc_pref: AllocPref,
 ) -> Result<PixelBuf> {
     use tiff::decoder::DecodingResult as DR;
-
-    let target_ct = descriptor.layout().sample();
-    let target_channels = descriptor.layout().channels();
-    let bit_depth = color_type.bit_depth();
-    let src_channels = color_type.num_samples();
-
-    // Handle sub-byte packed data (1, 2, 4, 6-bit depths)
-    if bit_depth < 8
-        && target_ct == SampleType::U8
-        && let DR::U8(packed) = result
-    {
-        let mut expanded =
-            unpack_subbyte(&packed, width, height, bit_depth, src_channels, alloc_pref)?;
-
-        // If source has fewer channels than target, adjust
-        if (src_channels as usize) < target_channels {
-            expanded = expand_channels(
-                &expanded,
-                src_channels as usize,
-                target_channels,
+    match result {
+        DR::U8(v) => adopt_samples(v, width, height, descriptor),
+        DR::U16(v) => adopt_samples(v, width, height, descriptor),
+        DR::U32(v) => adopt_samples(v, width, height, descriptor),
+        DR::U64(v) => adopt_samples(v, width, height, descriptor),
+        DR::I8(v) => adopt_samples(v, width, height, descriptor),
+        DR::I16(v) => adopt_samples(v, width, height, descriptor),
+        DR::I32(v) => adopt_samples(v, width, height, descriptor),
+        DR::I64(v) => adopt_samples(v, width, height, descriptor),
+        DR::F32(v) => adopt_samples(v, width, height, descriptor),
+        DR::F64(v) => adopt_samples(v, width, height, descriptor),
+        DR::F16(v) => {
+            // Both half types store one native u16, including NaN payloads.
+            let words = bytemuck::allocation::cast_vec(v);
+            adopt_samples(
+                zenpixels::F16Sample::vec_from_bits(words),
                 width,
                 height,
-                alloc_pref,
-            )?;
-        } else if (src_channels as usize) > target_channels {
-            expanded = truncate_channels(
-                &expanded,
-                src_channels as usize,
-                target_channels,
-                width,
-                height,
-                alloc_pref,
-            )?;
+                descriptor,
+            )
         }
-
-        return adopt_samples(expanded, width, height, descriptor);
-    }
-
-    // Handle Multiband channel count mismatch (e.g., 5-channel source → 4-channel RGBA)
-    let needs_channel_adjust = matches!(color_type, TiffColorType::Multiband { .. })
-        && (src_channels as usize) != target_channels;
-
-    match (result, target_ct) {
-        // Direct 8-bit passthrough
-        (DR::U8(v), SampleType::U8) => {
-            let samples = if needs_channel_adjust {
-                adjust_channels_u8(
-                    v,
-                    src_channels as usize,
-                    target_channels,
-                    width,
-                    height,
-                    alloc_pref,
-                )?
-            } else {
-                v
-            };
-            adopt_samples(samples, width, height, descriptor)
-        }
-
-        // Direct 16-bit passthrough
-        (DR::U16(v), SampleType::U16) => {
-            let samples = if needs_channel_adjust {
-                adjust_channels_u16(
-                    v,
-                    src_channels as usize,
-                    target_channels,
-                    width,
-                    height,
-                    alloc_pref,
-                )?
-            } else {
-                v
-            };
-            adopt_samples(samples, width, height, descriptor)
-        }
-
-        // Direct f32 passthrough
-        (DR::F32(v), SampleType::F32) => adopt_samples(v, width, height, descriptor),
-
-        // Signed 8-bit → unsigned 8-bit (offset)
-        (DR::I8(v), SampleType::U8) => {
-            let samples: Vec<u8> = v
-                .into_iter()
-                .map(|s| s.wrapping_add(i8::MIN) as u8)
-                .collect();
-            adopt_samples(samples, width, height, descriptor)
-        }
-
-        // 16-bit signed → unsigned 16-bit (offset)
-        (DR::I16(v), SampleType::U16) => {
-            let u: Vec<u16> = v
-                .into_iter()
-                .map(|s| s.wrapping_add(i16::MIN) as u16)
-                .collect();
-            adopt_samples(u, width, height, descriptor)
-        }
-
-        // 32-bit unsigned → 16-bit (scale down)
-        (DR::U32(v), SampleType::U16) => {
-            let u: Vec<u16> = v.into_iter().map(|s| (s >> 16) as u16).collect();
-            adopt_samples(u, width, height, descriptor)
-        }
-
-        // 64-bit unsigned → 16-bit (scale down)
-        (DR::U64(v), SampleType::U16) => {
-            let u: Vec<u16> = v.into_iter().map(|s| (s >> 48) as u16).collect();
-            adopt_samples(u, width, height, descriptor)
-        }
-
-        // 32-bit signed → 16-bit (offset + scale)
-        (DR::I32(v), SampleType::U16) => {
-            let u: Vec<u16> = v
-                .into_iter()
-                .map(|s| ((s as i64 - i32::MIN as i64) >> 16) as u16)
-                .collect();
-            adopt_samples(u, width, height, descriptor)
-        }
-
-        // 64-bit signed → 16-bit (offset + scale)
-        (DR::I64(v), SampleType::U16) => {
-            let u: Vec<u16> = v
-                .into_iter()
-                .map(|s| ((s as i128 - i64::MIN as i128) >> 48) as u16)
-                .collect();
-            adopt_samples(u, width, height, descriptor)
-        }
-
-        // f16 → f32
-        (DR::F16(v), SampleType::F32) => {
-            let f: Vec<f32> = v.into_iter().map(|h| h.to_f32()).collect();
-            adopt_samples(f, width, height, descriptor)
-        }
-
-        // f64 → f32
-        (DR::F64(v), SampleType::F32) => {
-            let f: Vec<f32> = v.into_iter().map(|d| d as f32).collect();
-            adopt_samples(f, width, height, descriptor)
-        }
-
-        // 32-bit unsigned → f32 (normalize)
-        (DR::U32(v), SampleType::F32) => {
-            let f: Vec<f32> = v.into_iter().map(|u| u as f32 / u32::MAX as f32).collect();
-            adopt_samples(f, width, height, descriptor)
-        }
-
-        _ => Err(at!(TiffError::UnsupportedFeature(alloc::format!(
-            "cannot convert TIFF sample type to {target_ct:?}"
-        )))),
     }
 }
 
@@ -1602,123 +1545,15 @@ fn channel_buf_len(pixel_count: usize, dst_ch: usize) -> Result<usize> {
     })
 }
 
-/// Adjust channel count for U8 Multiband data.
-fn adjust_channels_u8(
-    data: Vec<u8>,
-    src_ch: usize,
-    dst_ch: usize,
-    width: u32,
-    height: u32,
-    alloc_pref: AllocPref,
-) -> Result<Vec<u8>> {
-    if src_ch > dst_ch {
-        truncate_channels(&data, src_ch, dst_ch, width, height, alloc_pref)
-    } else {
-        expand_channels(&data, src_ch, dst_ch, width, height, alloc_pref)
-    }
-}
-
-/// Adjust channel count for U16 Multiband data.
-fn adjust_channels_u16(
-    data: Vec<u16>,
-    src_ch: usize,
-    dst_ch: usize,
-    _width: u32,
-    _height: u32,
-    alloc_pref: AllocPref,
-) -> Result<Vec<u16>> {
-    let pixel_count = data.len() / src_ch;
-    let total = channel_buf_len(pixel_count, dst_ch)?;
-    if src_ch > dst_ch {
-        // Full-image channel buffer → fallible default.
-        // Preallocated slice writes, NOT per-element `Vec::push`. push pays a
-        // capacity check per element and blocks vectorization; measured 13-40x
-        // in the archived zentiff repo's benches/channel_expand.rs. `resize`
-        // after a successful `vec_with_capacity` cannot reallocate, so the
-        // fallible-allocation contract for untrusted input is preserved.
-        let mut out = vec_with_capacity(alloc_pref, true, total)?;
-        out.resize(total, 0u16);
-        for (px, o) in data.chunks_exact(src_ch).zip(out.chunks_exact_mut(dst_ch)) {
-            o[..dst_ch].copy_from_slice(&px[..dst_ch]);
-        }
-        Ok(out)
-    } else {
-        // Preallocated slice writes, NOT per-element `Vec::push`. push pays a
-        // capacity check per element and blocks vectorization; measured 13-40x
-        // in the archived zentiff repo's benches/channel_expand.rs. `resize`
-        // after a successful `vec_with_capacity` cannot reallocate, so the
-        // fallible-allocation contract for untrusted input is preserved.
-        let mut out = vec_with_capacity(alloc_pref, true, total)?;
-        // Fill with the pad value up front, so trailing channels need no work.
-        out.resize(total, u16::MAX);
-        for (px, o) in data.chunks_exact(src_ch).zip(out.chunks_exact_mut(dst_ch)) {
-            o[..src_ch].copy_from_slice(px);
-        }
-        Ok(out)
-    }
-}
-
-/// Truncate extra channels from interleaved data.
-fn truncate_channels(
-    data: &[u8],
-    src_ch: usize,
-    dst_ch: usize,
-    _width: u32,
-    _height: u32,
-    alloc_pref: AllocPref,
-) -> Result<Vec<u8>> {
-    let pixel_count = data.len() / src_ch;
-    let total = channel_buf_len(pixel_count, dst_ch)?;
-    // Full-image channel buffer → fallible default.
-    // Preallocated slice writes, NOT per-element `Vec::push`. push pays a
-    // capacity check per element and blocks vectorization; measured 13-40x
-    // in the archived zentiff repo's benches/channel_expand.rs. `resize`
-    // after a successful `vec_with_capacity` cannot reallocate, so the
-    // fallible-allocation contract for untrusted input is preserved.
-    let mut out = vec_with_capacity(alloc_pref, true, total)?;
-    out.resize(total, 0u8);
-    for (px, o) in data.chunks_exact(src_ch).zip(out.chunks_exact_mut(dst_ch)) {
-        o[..dst_ch].copy_from_slice(&px[..dst_ch]);
-    }
-    Ok(out)
-}
-
-/// Expand channels by padding (e.g., 2ch gray+alpha → stays as-is if target matches,
-/// or pads with 255 for extra channels).
-fn expand_channels(
-    data: &[u8],
-    src_ch: usize,
-    dst_ch: usize,
-    _width: u32,
-    _height: u32,
-    alloc_pref: AllocPref,
-) -> Result<Vec<u8>> {
-    let pixel_count = data.len() / src_ch;
-    let total = channel_buf_len(pixel_count, dst_ch)?;
-    // Full-image channel buffer → fallible default.
-    // Preallocated slice writes, NOT per-element `Vec::push`. push pays a
-    // capacity check per element and blocks vectorization; measured 13-40x
-    // in the archived zentiff repo's benches/channel_expand.rs. `resize`
-    // after a successful `vec_with_capacity` cannot reallocate, so the
-    // fallible-allocation contract for untrusted input is preserved.
-    let mut out = vec_with_capacity(alloc_pref, true, total)?;
-    // Fill with the pad value up front, so trailing channels need no work.
-    out.resize(total, 255u8);
-    for (px, o) in data.chunks_exact(src_ch).zip(out.chunks_exact_mut(dst_ch)) {
-        o[..src_ch].copy_from_slice(px);
-    }
-    Ok(out)
-}
-
 /// Convert CMYK/CMYKA to RGBA.
 #[track_caller]
 fn convert_cmyk(
     width: u32,
     height: u32,
-    _color_type: TiffColorType,
     result: tiff::decoder::DecodingResult,
     has_alpha: bool,
     alloc_pref: AllocPref,
+    cancel: &dyn Stop,
 ) -> Result<PixelBuf> {
     use tiff::decoder::DecodingResult as DR;
 
@@ -1736,10 +1571,14 @@ fn convert_cmyk(
             // the whole output. See benchmarks/channel_expand_2026-08-01.md.
             let mut rgba = vec_zeroed(alloc_pref, true, channel_buf_len(pixel_count, 4)?)?;
 
-            for (px, out) in data
+            for (i, (px, out)) in data
                 .chunks_exact(src_channels)
                 .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+                .enumerate()
             {
+                if i % 16384 == 0 {
+                    cancel.check().map_err(|e| at!(TiffError::from(e)))?;
+                }
                 let c = px[0] as f32 / 255.0;
                 let m = px[1] as f32 / 255.0;
                 let y = px[2] as f32 / 255.0;
@@ -1761,10 +1600,14 @@ fn convert_cmyk(
             // Slice writes — see the U8 arm above for why.
             let mut rgba = vec_zeroed(alloc_pref, true, channel_buf_len(pixel_count, 4)?)?;
 
-            for (px, out) in data
+            for (i, (px, out)) in data
                 .chunks_exact(src_channels)
                 .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+                .enumerate()
             {
+                if i % 16384 == 0 {
+                    cancel.check().map_err(|e| at!(TiffError::from(e)))?;
+                }
                 let c = px[0].wrapping_add(i8::MIN) as u8 as f32 / 255.0;
                 let m = px[1].wrapping_add(i8::MIN) as u8 as f32 / 255.0;
                 let y = px[2].wrapping_add(i8::MIN) as u8 as f32 / 255.0;
@@ -1791,10 +1634,14 @@ fn convert_cmyk(
                 vec_zeroed(alloc_pref, true, channel_buf_len(pixel_count, 4)?)?;
 
             let max = u16::MAX as f64;
-            for (px, out) in data
+            for (i, (px, out)) in data
                 .chunks_exact(src_channels)
                 .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+                .enumerate()
             {
+                if i % 16384 == 0 {
+                    cancel.check().map_err(|e| at!(TiffError::from(e)))?;
+                }
                 let c = px[0] as f64 / max;
                 let m = px[1] as f64 / max;
                 let y = px[2] as f64 / max;
@@ -1816,10 +1663,14 @@ fn convert_cmyk(
             let mut rgba: Vec<f32> =
                 vec_zeroed(alloc_pref, true, channel_buf_len(pixel_count, 4)?)?;
 
-            for (px, out) in data
+            for (i, (px, out)) in data
                 .chunks_exact(src_channels)
                 .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+                .enumerate()
             {
+                if i % 16384 == 0 {
+                    cancel.check().map_err(|e| at!(TiffError::from(e)))?;
+                }
                 let c = px[0];
                 let m = px[1];
                 let y = px[2];
@@ -1847,12 +1698,13 @@ fn convert_cmyk(
 #[cfg(feature = "_palette")]
 #[track_caller]
 fn expand_palette(
-    width: u32,
-    height: u32,
+    (width, height): (u32, u32),
     bits: u8,
     result: tiff::decoder::DecodingResult,
     color_map: &[u16],
     alloc_pref: AllocPref,
+    cancel: &dyn Stop,
+    descriptor: PixelFormat,
 ) -> Result<PixelBuf> {
     use tiff::decoder::DecodingResult as DR;
 
@@ -1865,108 +1717,49 @@ fn expand_palette(
         ))));
     }
 
-    let pixel_count = width as usize * height as usize;
-
-    // Extract raw index values depending on bit depth
-    let indices: Vec<usize> = match (bits, result) {
-        (1..=7, DR::U8(packed)) => {
-            // Sub-byte: extract raw indices from packed bits (no scaling)
-            unpack_palette_indices(&packed, width, height, bits, alloc_pref)?
-        }
-        (8, DR::U8(data)) => {
-            // 8-bit: indices are the raw bytes
-            data.into_iter().map(|v| v as usize).collect()
-        }
-        (9..=16, DR::U16(data)) => {
-            // 16-bit palette indices
-            data.into_iter().map(|v| v as usize).collect()
-        }
+    let pixel_count = channel_buf_len(width as usize, height as usize)?;
+    // Keep indices in their original storage. A usize per pixel would
+    // exceed the two-buffer display budget even for an 8-bit palette.
+    let indices = match (bits, result) {
+        (1..=7, DR::U8(packed)) => DR::U8(unpack_palette_indices(
+            &packed, width, height, bits, alloc_pref, cancel,
+        )?),
+        (8, v @ DR::U8(_)) | (9..=16, v @ DR::U16(_)) => v,
         _ => {
-            return Err(at!(TiffError::UnsupportedFeature(alloc::format!(
-                "unsupported palette bit depth: {bits}"
-            ))));
+            return Err(at!(TiffError::UnsupportedFeature(
+                "palette sample format".into()
+            )));
         }
     };
-
-    if indices.len() < pixel_count {
-        return Err(at!(TiffError::Decode(alloc::format!(
-            "palette data too short: {} indices for {} pixels",
-            indices.len(),
-            pixel_count
-        ))));
-    }
-
-    // Full-image RGB output → fallible default.
-    // Slice writes rather than per-element push (see the CMYK arms). The
-    // out-of-range early return is unchanged: the zip visits indices in the same
-    // order, so the same first bad index still aborts before any later write.
     let mut rgb = vec_zeroed(alloc_pref, true, channel_buf_len(pixel_count, 3)?)?;
-    for (&idx, out) in indices[..pixel_count]
-        .iter()
-        .zip(rgb.as_chunks_mut::<3>().0.iter_mut())
-    {
-        if idx >= num_entries {
-            return Err(at!(TiffError::Decode(alloc::format!(
-                "palette index {idx} out of range (max {})",
-                num_entries - 1
-            ))));
+    for (i, out) in rgb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+        if i % 16384 == 0 {
+            cancel.check().map_err(|e| at!(TiffError::from(e)))?;
         }
-        // Color map layout: [R0..Rn, G0..Gn, B0..Bn]
-        out[0] = (color_map[idx] >> 8) as u8;
-        out[1] = (color_map[num_entries + idx] >> 8) as u8;
-        out[2] = (color_map[2 * num_entries + idx] >> 8) as u8;
+        let idx = match &indices {
+            DR::U8(v) => v.get(i).copied().map(usize::from),
+            DR::U16(v) => v.get(i).copied().map(usize::from),
+            _ => None,
+        }
+        .filter(|&idx| idx < num_entries)
+        .ok_or_else(|| at!(TiffError::Decode("missing or invalid palette index".into())))?;
+        for (channel, byte) in out.iter_mut().enumerate() {
+            *byte = (color_map[channel * num_entries + idx] >> 8) as u8;
+        }
     }
-
-    let desc = pixel_spec(ChannelOrder::Rgb, SampleType::U8);
-    adopt_samples(rgb, width, height, desc)
+    adopt_samples(rgb, width, height, descriptor)
 }
 
-/// Extract raw palette indices from sub-byte packed data (no scaling).
-///
-/// Unlike `unpack_subbyte`, this returns the raw index values without
-/// scaling to 0-255, since they will be used for palette lookup.
 #[cfg(feature = "_palette")]
 fn unpack_palette_indices(
     packed: &[u8],
     width: u32,
     height: u32,
     bits: u8,
-    alloc_pref: AllocPref,
-) -> Result<Vec<usize>> {
-    let samples_per_row = width as usize;
-    let pixel_count = samples_per_row * height as usize;
-    // Full-image index buffer sized from the IFD dims → fallible default.
-    let mut out = vec_with_capacity(alloc_pref, true, pixel_count)?;
-
-    let bits_per_row = samples_per_row * bits as usize;
-    let packed_row_bytes = bits_per_row.div_ceil(8);
-    check_packed_len(packed, packed_row_bytes, height)?;
-
-    for row in 0..height as usize {
-        let row_start = row * packed_row_bytes;
-        let row_data = &packed[row_start..row_start + packed_row_bytes];
-
-        let mut bit_offset = 0usize;
-        for _ in 0..samples_per_row {
-            let byte_idx = bit_offset / 8;
-            let bit_in_byte = bit_offset % 8;
-
-            let raw = if bit_in_byte + bits as usize <= 8 {
-                let shift = 8 - bit_in_byte - bits as usize;
-                ((row_data[byte_idx] >> shift) & ((1u8 << bits) - 1)) as usize
-            } else {
-                let combined = ((row_data[byte_idx] as u16) << 8)
-                    | row_data.get(byte_idx + 1).copied().unwrap_or(0) as u16;
-                let shift = 16 - bit_in_byte - bits as usize;
-                (((combined >> shift) & ((1u16 << bits) - 1)) as u8) as usize
-            };
-
-            out.push(raw);
-            bit_offset += bits as usize;
-        }
-    }
-
-    Ok(out)
+    pref: AllocPref,
+    cancel: &dyn Stop,
+) -> Result<Vec<u8>> {
+    unpack_subbyte(packed, (width, height, 1), bits, false, pref, cancel)
 }
 
 #[cfg(test)]
@@ -2001,34 +1794,34 @@ mod tests {
 
     #[test]
     fn descriptor_for_gray8() {
-        let d = descriptor_for(TiffColorType::Gray(8), false);
+        let d = descriptor_for(TiffColorType::Gray(8), false, false, false).unwrap();
         assert_eq!(d.layout().sample(), SampleType::U8);
         assert_eq!(d.layout().order(), ChannelOrder::Gray);
     }
 
     #[test]
     fn descriptor_for_rgb16() {
-        let d = descriptor_for(TiffColorType::RGB(16), false);
+        let d = descriptor_for(TiffColorType::RGB(16), false, false, false).unwrap();
         assert_eq!(d.layout().sample(), SampleType::U16);
         assert_eq!(d.layout().order(), ChannelOrder::Rgb);
     }
 
     #[test]
     fn descriptor_for_rgba_float() {
-        let d = descriptor_for(TiffColorType::RGBA(32), true);
+        let d = descriptor_for(TiffColorType::RGBA(32), true, false, false).unwrap();
         assert_eq!(d.layout().sample(), SampleType::F32);
         assert_eq!(d.layout().order(), ChannelOrder::Rgba);
     }
 
     #[test]
     fn descriptor_for_cmyk() {
-        let d = descriptor_for(TiffColorType::CMYK(8), false);
+        let d = descriptor_for(TiffColorType::CMYK(8), false, false, false).unwrap();
         assert_eq!(d.layout().order(), ChannelOrder::Rgba);
     }
 
     #[test]
     fn descriptor_for_palette() {
-        let d = descriptor_for(TiffColorType::Palette(8), false);
+        let d = descriptor_for(TiffColorType::Palette(8), false, false, false).unwrap();
         assert_eq!(d, pixel_spec(ChannelOrder::Rgb, SampleType::U8));
     }
 
@@ -2040,7 +1833,10 @@ mod tests {
                 num_samples: 2,
             },
             false,
-        );
+            false,
+            false,
+        )
+        .unwrap();
         assert_eq!(d.layout().order(), ChannelOrder::GrayAlpha);
         assert_eq!(d.layout().sample(), SampleType::U8);
     }
@@ -2051,7 +1847,14 @@ mod tests {
     fn unpack_subbyte_short_buffer_errors_instead_of_panicking() {
         let packed = [0b1010_1010u8, 0b0101_0101];
         let r = std::panic::catch_unwind(|| {
-            unpack_subbyte(&packed, 8, 3, 1, 1, AllocPref::CodecDefault)
+            unpack_subbyte(
+                &packed,
+                (8, 3, 1),
+                1,
+                true,
+                AllocPref::CodecDefault,
+                &enough::Unstoppable,
+            )
         });
         let r = r.expect("must not panic on a short buffer");
         assert!(
@@ -2068,7 +1871,14 @@ mod tests {
     fn unpack_palette_indices_short_buffer_errors_instead_of_panicking() {
         let packed = [0xF0u8];
         let r = std::panic::catch_unwind(|| {
-            unpack_palette_indices(&packed, 4, 2, 4, AllocPref::CodecDefault)
+            unpack_palette_indices(
+                &packed,
+                4,
+                2,
+                4,
+                AllocPref::CodecDefault,
+                &enough::Unstoppable,
+            )
         });
         let r = r.expect("must not panic on a short buffer");
         assert!(
@@ -2084,7 +1894,15 @@ mod tests {
     fn unpack_1bit() {
         // 8 pixels wide, 1 row, 1-bit: packed = [0b10110100] = 1,0,1,1,0,1,0,0
         let packed = vec![0b1011_0100];
-        let result = unpack_subbyte(&packed, 8, 1, 1, 1, AllocPref::CodecDefault).unwrap();
+        let result = unpack_subbyte(
+            &packed,
+            (8, 1, 1),
+            1,
+            true,
+            AllocPref::CodecDefault,
+            &enough::Unstoppable,
+        )
+        .unwrap();
         assert_eq!(result, vec![255, 0, 255, 255, 0, 255, 0, 0]);
     }
 
@@ -2092,7 +1910,15 @@ mod tests {
     fn unpack_2bit() {
         // 4 pixels wide, 1 row, 2-bit: packed = [0b11_10_01_00]
         let packed = vec![0b11_10_01_00];
-        let result = unpack_subbyte(&packed, 4, 1, 2, 1, AllocPref::CodecDefault).unwrap();
+        let result = unpack_subbyte(
+            &packed,
+            (4, 1, 1),
+            2,
+            true,
+            AllocPref::CodecDefault,
+            &enough::Unstoppable,
+        )
+        .unwrap();
         assert_eq!(result, vec![255, 170, 85, 0]);
     }
 
@@ -2100,7 +1926,15 @@ mod tests {
     fn unpack_4bit() {
         // 2 pixels wide, 1 row, 4-bit: packed = [0xF0]
         let packed = vec![0xF0];
-        let result = unpack_subbyte(&packed, 2, 1, 4, 1, AllocPref::CodecDefault).unwrap();
+        let result = unpack_subbyte(
+            &packed,
+            (2, 1, 1),
+            4,
+            true,
+            AllocPref::CodecDefault,
+            &enough::Unstoppable,
+        )
+        .unwrap();
         assert_eq!(result, vec![255, 0]);
     }
 

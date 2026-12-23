@@ -1,9 +1,13 @@
 //! TIFF encoding.
 
 use crate::tiff;
-use crate::tiff::tags::{ExtraSamples, Tag};
+use crate::tiff::tags::ExtraSamples;
+#[cfg(feature = "zencodec")]
+use crate::tiff::tags::Tag;
 use alloc::vec::Vec;
 use enough::Stop;
+use tiff::encoder::colortype::{self, ColorType};
+use tiff::tags::{PhotometricInterpretation, SampleFormat};
 use whereat::{ResultAtExt, at};
 use zenpixels::{AlphaMode, ChannelOrder, PixelFormat, PixelView, SampleType};
 
@@ -33,18 +37,6 @@ pub(crate) struct TiffEncodeMeta {
     pub exif: Option<Vec<u8>>,
     /// EXIF orientation value (1-8) → IFD0 tag 274.
     pub orientation: Option<u16>,
-}
-
-#[cfg(feature = "zencodec")]
-impl TiffEncodeMeta {
-    /// Whether any metadata field is present (so the metadata-aware encode path
-    /// is needed at all).
-    fn is_empty(&self) -> bool {
-        self.icc.is_none()
-            && self.xmp.is_none()
-            && self.exif.is_none()
-            && self.orientation.is_none()
-    }
 }
 
 /// Compression method for TIFF encoding.
@@ -109,7 +101,7 @@ pub enum Predictor {
     /// No prediction.
     #[default]
     None,
-    /// Horizontal differencing for integers; floating-point prediction for f32.
+    /// Horizontal differencing for integers; floating-point prediction for IEEE samples.
     Horizontal,
 }
 
@@ -372,26 +364,15 @@ pub mod internal_params {
 
 /// The TIFF predictor to actually use for `desc`, given the requested one.
 ///
-/// `GrayAlpha` is written as a Gray colortype plus one `ExtraSamples` alpha
-/// channel (2 samples/pixel). In `tiff 0.11.3` the *encoder* derives the
-/// horizontal-predictor stride from the base colortype's sample count (1, for
-/// Gray) and so predicts every byte against its immediate neighbour, while the
-/// *decoder* reverses prediction with the full per-pixel sample count (2). That
-/// stride mismatch corrupts the round-trip, so horizontal prediction is force-
-/// disabled for `GrayAlpha`. The predictor is only a compression optimisation,
-/// not a correctness feature, and the Gray + `ExtraSamples` form is already
-/// half the samples of the old RGBA widening regardless. For f32, the horizontal
-/// request selects TIFF's byte-shuffled floating-point predictor instead:
-/// integer horizontal differencing is invalid for IEEE floating-point samples.
-/// An explicit `None` remains unpredicted.
+/// Preserve unpredicted GrayAlpha output. Other IEEE samples use TIFF's
+/// byte-shuffled predictor when horizontal prediction is requested.
 fn effective_predictor(
     desc: &PixelFormat,
     requested: tiff::encoder::Predictor,
 ) -> tiff::encoder::Predictor {
     if desc.layout().order() == ChannelOrder::GrayAlpha {
         tiff::encoder::Predictor::None
-    } else if desc.layout().sample() == SampleType::F32
-        && requested == tiff::encoder::Predictor::Horizontal
+    } else if desc.layout().sample().is_float() && requested == tiff::encoder::Predictor::Horizontal
     {
         tiff::encoder::Predictor::FloatingPoint
     } else {
@@ -401,8 +382,10 @@ fn effective_predictor(
 
 /// Encode a PixelBuf to TIFF bytes.
 ///
-/// Supports Gray, GrayAlpha, RGB, RGBA in u8, u16, and f32 channel types.
+/// Supports Gray, RGB and CMYK with optional alpha in full-width
+/// unsigned and signed 8/16/32/64-bit or IEEE 16/32/64-bit samples.
 ///
+/// An active ICC profile is embedded without changing the samples.
 /// The `cancel` signal is checked before encoding and again once the pixels
 /// are gathered, before image-tiff compresses and writes them in one call; pass
 /// `&Unstoppable` when cancellation is not needed.
@@ -412,47 +395,20 @@ pub fn encode(
     config: &TiffEncodeConfig,
     cancel: &dyn Stop,
 ) -> Result<Vec<u8>> {
-    cancel.check().map_err(|e| at!(TiffError::from(e)))?;
-
-    let desc = pixels.format();
-    if !desc.layout().packing().is_full() {
-        return Err(at!(TiffError::InvalidInput(
-            "TIFF encoding requires full-width samples".into()
-        )));
-    }
-    let width = pixels.width();
-    let height = pixels.height();
-    let data = pixels
-        .to_contiguous_bytes()
-        .map_err(|err| err.map_error(TiffError::from))?;
-
-    let compression = config.compression.to_tiff()?;
-    let predictor = config.effective_predictor(desc);
-    // image-tiff compresses and writes the whole image in one call.
-    cancel.check().map_err(|e| at!(TiffError::from(e)))?;
-
-    let mut buf = std::io::Cursor::new(Vec::new());
-
-    if config.big_tiff {
-        let enc = tiff::encoder::TiffEncoder::new_big(&mut buf)
-            .map_err(|e| at!(TiffError::from_tiff(e)))?;
-        let mut enc = enc.with_compression(compression).with_predictor(predictor);
-        write_image(&mut enc, width, height, desc, &data).at()?;
-    } else {
-        let enc =
-            tiff::encoder::TiffEncoder::new(&mut buf).map_err(|e| at!(TiffError::from_tiff(e)))?;
-        let mut enc = enc.with_compression(compression).with_predictor(predictor);
-        write_image(&mut enc, width, height, desc, &data).at()?;
-    }
-
-    Ok(buf.into_inner())
+    encode_impl(
+        pixels,
+        config,
+        cancel,
+        #[cfg(feature = "zencodec")]
+        None,
+    )
 }
 
 /// Encode a `PixelView` to TIFF, embedding the given metadata.
 ///
 /// Like [`encode`], but writes ICC (tag 34675), XMP (tag 700), orientation
-/// (tag 274 in IFD0), and a native EXIF sub-IFD (tag 34665) when present. With
-/// empty metadata this is byte-identical to [`encode`].
+/// (tag 274 in IFD0), and a native EXIF sub-IFD (tag 34665) when present. The caller
+/// has already resolved the ICC retention policy.
 #[track_caller]
 #[cfg(feature = "zencodec")]
 pub(crate) fn encode_with_meta(
@@ -461,10 +417,15 @@ pub(crate) fn encode_with_meta(
     meta: &TiffEncodeMeta,
     cancel: &dyn Stop,
 ) -> Result<Vec<u8>> {
-    if meta.is_empty() {
-        return encode(pixels, config, cancel);
-    }
+    encode_impl(pixels, config, cancel, Some(meta))
+}
 
+fn encode_impl(
+    pixels: &PixelView<'_>,
+    config: &TiffEncodeConfig,
+    cancel: &dyn Stop,
+    #[cfg(feature = "zencodec")] meta: Option<&TiffEncodeMeta>,
+) -> Result<Vec<u8>> {
     cancel.check().map_err(|e| at!(TiffError::from(e)))?;
 
     let desc = pixels.format();
@@ -485,20 +446,47 @@ pub(crate) fn encode_with_meta(
     cancel.check().map_err(|e| at!(TiffError::from(e)))?;
 
     let mut buf = std::io::Cursor::new(Vec::new());
+    macro_rules! write_page {
+        ($encoder:expr) => {{
+            let mut enc = $encoder
+                .with_compression(compression)
+                .with_predictor(predictor);
+            #[cfg(feature = "zencodec")]
+            if let Some(meta) = meta {
+                write_image_with_meta(&mut enc, width, height, desc, &data, meta).at()?;
+                return Ok(buf.into_inner());
+            }
+            write_image(&mut enc, width, height, desc, &data, |dir| {
+                if let Some(profile) = active_icc(desc) {
+                    write_icc_profile(dir, profile)?;
+                }
+                Ok(())
+            })
+            .at()?;
+        }};
+    }
 
     if config.big_tiff {
         let enc = tiff::encoder::TiffEncoder::new_big(&mut buf)
             .map_err(|e| at!(TiffError::from_tiff(e)))?;
-        let mut enc = enc.with_compression(compression).with_predictor(predictor);
-        write_image_with_meta(&mut enc, width, height, desc, &data, meta).at()?;
+        write_page!(enc);
     } else {
         let enc =
             tiff::encoder::TiffEncoder::new(&mut buf).map_err(|e| at!(TiffError::from_tiff(e)))?;
-        let mut enc = enc.with_compression(compression).with_predictor(predictor);
-        write_image_with_meta(&mut enc, width, height, desc, &data, meta).at()?;
+        write_page!(enc);
     }
 
     Ok(buf.into_inner())
+}
+
+pub(crate) fn active_icc(desc: &PixelFormat) -> Option<&alloc::sync::Arc<[u8]>> {
+    match desc.color() {
+        zenpixels::ColorSpace::Icc { profile, .. }
+        | zenpixels::ColorSpace::Cmyk {
+            icc: Some(profile), ..
+        } => Some(profile),
+        _ => None,
+    }
 }
 
 /// Encode a PixelView to TIFF, appending to the provided output buffer.
@@ -514,130 +502,96 @@ pub fn encode_into(
     Ok(())
 }
 
-/// Cast `&[u8]` to `&[u16]`, copying to an aligned buffer if needed.
-#[track_caller]
-fn as_u16_slice(data: &[u8]) -> Result<std::borrow::Cow<'_, [u16]>> {
-    use std::borrow::Cow;
-    match bytemuck::try_cast_slice(data) {
-        Ok(s) => Ok(Cow::Borrowed(s)),
-        Err(bytemuck::PodCastError::TargetAlignmentGreaterAndInputNotAligned) => Ok(Cow::Owned(
-            data.as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| u16::from_ne_bytes([c[0], c[1]]))
-                .collect(),
-        )),
-        Err(e) => Err(at!(TiffError::InvalidInput(alloc::format!(
-            "cannot cast pixel data to &[u16]: {e:?}"
-        )))),
+// Reuse each Gray type's sample format and predictor with a different
+// photometric interpretation. The backend supplies the actual stride,
+// including the optional ExtraSamples alpha, to both predictors.
+struct Channels<C, const N: usize>(core::marker::PhantomData<C>);
+
+impl<C: ColorType, const N: usize> ColorType for Channels<C, N> {
+    type Inner = C::Inner;
+    const TIFF_VALUE: PhotometricInterpretation = match N {
+        1 => PhotometricInterpretation::BlackIsZero,
+        3 => PhotometricInterpretation::RGB,
+        4 => PhotometricInterpretation::CMYK,
+        _ => unreachable!(),
+    };
+    const BITS_PER_SAMPLE: &'static [u16] = &[C::BITS_PER_SAMPLE[0]; N];
+    const SAMPLE_FORMAT: &'static [SampleFormat] = &[C::SAMPLE_FORMAT[0]; N];
+
+    fn horizontal_predict(row: &[C::Inner], samples: usize, result: &mut Vec<C::Inner>) {
+        C::horizontal_predict(row, samples, result);
+    }
+    fn floating_point_predict(row: &[C::Inner], samples: usize, result: &mut Vec<u8>) {
+        C::floating_point_predict(row, samples, result);
     }
 }
 
-/// Cast `&[u8]` to `&[f32]`, copying to an aligned buffer if needed.
-#[track_caller]
-fn as_f32_slice(data: &[u8]) -> Result<std::borrow::Cow<'_, [f32]>> {
-    use std::borrow::Cow;
-    match bytemuck::try_cast_slice(data) {
-        Ok(s) => Ok(Cow::Borrowed(s)),
-        Err(bytemuck::PodCastError::TargetAlignmentGreaterAndInputNotAligned) => Ok(Cow::Owned(
-            data.as_chunks::<4>()
-                .0
-                .iter()
-                .map(|c| f32::from_ne_bytes([c[0], c[1], c[2], c[3]]))
-                .collect(),
-        )),
-        Err(e) => Err(at!(TiffError::InvalidInput(alloc::format!(
-            "cannot cast pixel data to &[f32]: {e:?}"
-        )))),
-    }
-}
-
-/// Write the image using the appropriate tiff encoder colortype.
-#[track_caller]
 fn write_image<W: std::io::Write + std::io::Seek, K: tiff::encoder::TiffKind>(
     enc: &mut tiff::encoder::TiffEncoder<W, K>,
     width: u32,
     height: u32,
     desc: &PixelFormat,
     data: &[u8],
+    tags: impl FnOnce(&mut tiff::encoder::DirectoryEncoder<'_, W, K>) -> Result<()>,
 ) -> Result<()> {
-    use tiff::encoder::colortype;
-
-    let layout = desc.layout().order();
-    let ct = desc.layout().sample();
-    let alpha = tiff_alpha_sample(desc);
-
-    match (layout, ct) {
-        // Gray
-        (ChannelOrder::Gray, SampleType::U8) => {
-            enc.write_image::<colortype::Gray8>(width, height, data)
-                .map_err(|e| at!(TiffError::from_tiff(e)))?;
-        }
-        (ChannelOrder::Gray, SampleType::U16) => {
-            let samples = as_u16_slice(data)?;
-            enc.write_image::<colortype::Gray16>(width, height, &samples)
-                .map_err(|e| at!(TiffError::from_tiff(e)))?;
-        }
-        (ChannelOrder::Gray, SampleType::F32) => {
-            let samples = as_f32_slice(data)?;
-            enc.write_image::<colortype::Gray32Float>(width, height, &samples)
-                .map_err(|e| at!(TiffError::from_tiff(e)))?;
-        }
-
-        // GrayAlpha — the tiff crate has no dedicated gray+alpha colortype, but
-        // a 2-samples-per-pixel image is expressed by writing the Gray colortype
-        // and adding one alpha channel with `ExtraSamples`. The
-        // interleaved (gray, alpha) data is written verbatim — no widening to
-        // RGBA, so the file carries 2 samples/pixel instead of 4.
-        (ChannelOrder::GrayAlpha, SampleType::U8) => {
-            write_with_alpha::<_, _, colortype::Gray8>(enc, width, height, data, alpha)?;
-        }
-        (ChannelOrder::GrayAlpha, SampleType::U16) => {
-            let samples = as_u16_slice(data)?;
-            write_with_alpha::<_, _, colortype::Gray16>(enc, width, height, &samples, alpha)?;
-        }
-        (ChannelOrder::GrayAlpha, SampleType::F32) => {
-            let samples = as_f32_slice(data)?;
-            write_with_alpha::<_, _, colortype::Gray32Float>(enc, width, height, &samples, alpha)?;
-        }
-
-        // RGB
-        (ChannelOrder::Rgb, SampleType::U8) => {
-            enc.write_image::<colortype::RGB8>(width, height, data)
-                .map_err(|e| at!(TiffError::from_tiff(e)))?;
-        }
-        (ChannelOrder::Rgb, SampleType::U16) => {
-            let samples = as_u16_slice(data)?;
-            enc.write_image::<colortype::RGB16>(width, height, &samples)
-                .map_err(|e| at!(TiffError::from_tiff(e)))?;
-        }
-        (ChannelOrder::Rgb, SampleType::F32) => {
-            let samples = as_f32_slice(data)?;
-            enc.write_image::<colortype::RGB32Float>(width, height, &samples)
-                .map_err(|e| at!(TiffError::from_tiff(e)))?;
-        }
-
-        // RGBA
-        (ChannelOrder::Rgba, SampleType::U8) => {
-            write_with_alpha::<_, _, colortype::RGBA8>(enc, width, height, data, alpha)?;
-        }
-        (ChannelOrder::Rgba, SampleType::U16) => {
-            let samples = as_u16_slice(data)?;
-            write_with_alpha::<_, _, colortype::RGBA16>(enc, width, height, &samples, alpha)?;
-        }
-        (ChannelOrder::Rgba, SampleType::F32) => {
-            let samples = as_f32_slice(data)?;
-            write_with_alpha::<_, _, colortype::RGBA32Float>(enc, width, height, &samples, alpha)?;
-        }
-
-        _ => {
-            return Err(at!(TiffError::InvalidInput(alloc::format!(
-                "cannot encode {layout:?}/{ct:?} to TIFF"
-            ))));
-        }
+    let order = desc.layout().order();
+    let alpha = order.has_alpha_slot().then(|| tiff_alpha_sample(desc));
+    macro_rules! write {
+        ($ty:ty) => {{
+            let samples = aligned::<<$ty as ColorType>::Inner>(data)?;
+            match order {
+                ChannelOrder::Gray | ChannelOrder::GrayAlpha => {
+                    write_samples::<_, _, Channels<$ty, 1>>(
+                        enc, width, height, &samples, alpha, tags,
+                    )
+                }
+                ChannelOrder::Rgb | ChannelOrder::Rgba => write_samples::<_, _, Channels<$ty, 3>>(
+                    enc, width, height, &samples, alpha, tags,
+                ),
+                ChannelOrder::Cmyk | ChannelOrder::Cmyka => {
+                    write_samples::<_, _, Channels<$ty, 4>>(
+                        enc, width, height, &samples, alpha, tags,
+                    )
+                }
+                _ => Err(at!(TiffError::InvalidInput(alloc::format!(
+                    "cannot encode {order:?} to TIFF"
+                )))),
+            }
+        }};
     }
+    match desc.layout().sample() {
+        SampleType::U8 => write!(colortype::Gray8),
+        SampleType::U16 => write!(colortype::Gray16),
+        SampleType::U32 => write!(colortype::Gray32),
+        SampleType::U64 => write!(colortype::Gray64),
+        SampleType::I8 => write!(colortype::GrayI8),
+        SampleType::I16 => write!(colortype::GrayI16),
+        SampleType::I32 => write!(colortype::GrayI32),
+        SampleType::I64 => write!(colortype::GrayI64),
+        SampleType::F16 => write!(colortype::Gray16Float),
+        SampleType::F32 => write!(colortype::Gray32Float),
+        SampleType::F64 => write!(colortype::Gray64Float),
+        _ => Err(at!(TiffError::InvalidInput(
+            "unsupported TIFF sample type".into()
+        ))),
+    }
+}
 
-    Ok(())
+fn aligned<T: bytemuck::Pod>(bytes: &[u8]) -> Result<std::borrow::Cow<'_, [T]>> {
+    use std::borrow::Cow;
+    match bytemuck::try_cast_slice(bytes) {
+        Ok(s) => Ok(Cow::Borrowed(s)),
+        Err(bytemuck::PodCastError::TargetAlignmentGreaterAndInputNotAligned) => {
+            let mut words: Vec<T> =
+                bytemuck::allocation::try_zeroed_vec(bytes.len() / size_of::<T>())
+                    .map_err(|()| at!(TiffError::LimitExceeded("TIFF alignment buffer".into())))?;
+            bytemuck::cast_slice_mut(&mut words).copy_from_slice(bytes);
+            Ok(Cow::Owned(words))
+        }
+        Err(e) => Err(at!(TiffError::InvalidInput(alloc::format!(
+            "invalid sample buffer: {e:?}"
+        )))),
+    }
 }
 
 fn tiff_alpha_sample(desc: &PixelFormat) -> ExtraSamples {
@@ -648,70 +602,32 @@ fn tiff_alpha_sample(desc: &PixelFormat) -> ExtraSamples {
     }
 }
 
-#[track_caller]
-fn image_with_extras<W, K, C>(
-    enc: &mut tiff::encoder::TiffEncoder<W, K>,
-    width: u32,
-    height: u32,
-    extra: Option<ExtraSamples>,
-) -> Result<tiff::encoder::ImageEncoder<'_, W, C, K>>
-where
-    W: std::io::Write + std::io::Seek,
-    K: tiff::encoder::TiffKind,
-    C: tiff::encoder::colortype::ColorType,
-{
-    let mut image = enc
-        .new_image::<C>(width, height)
-        .map_err(|error| at!(TiffError::from_tiff(error)))?;
-    if let Some(extra) = extra {
-        if C::BITS_PER_SAMPLE.len() == 1 {
-            // The Gray colortypes omit the alpha slot. Add it to the sample layout.
-            image
-                .extra_samples(&[extra])
-                .map_err(|error| at!(TiffError::from_tiff(error)))?;
-        } else {
-            // The RGBA colortypes already count all four samples and predict with
-            // a four-sample stride. Label the existing fourth slot.
-            image
-                .encoder()
-                .write_tag(Tag::ExtraSamples, extra.to_u16())
-                .map_err(|error| at!(TiffError::from_tiff(error)))?;
-        }
-    }
-    Ok(image)
-}
-
-#[track_caller]
-fn write_with_alpha<W, K, C>(
+fn write_samples<W, K, C>(
     enc: &mut tiff::encoder::TiffEncoder<W, K>,
     width: u32,
     height: u32,
     samples: &[C::Inner],
-    alpha: ExtraSamples,
+    alpha: Option<ExtraSamples>,
+    tags: impl FnOnce(&mut tiff::encoder::DirectoryEncoder<'_, W, K>) -> Result<()>,
 ) -> Result<()>
 where
     W: std::io::Write + std::io::Seek,
     K: tiff::encoder::TiffKind,
-    C: tiff::encoder::colortype::ColorType,
+    C: ColorType,
     [C::Inner]: tiff::encoder::TiffValue,
 {
-    image_with_extras::<_, _, C>(enc, width, height, Some(alpha))?
+    let mut image = enc
+        .new_image::<C>(width, height)
+        .map_err(|e| at!(TiffError::from_tiff(e)))?;
+    if let Some(alpha) = alpha {
+        image
+            .extra_samples(&[alpha])
+            .map_err(|e| at!(TiffError::from_tiff(e)))?;
+    }
+    tags(image.encoder())?;
+    image
         .write_data(samples)
-        .map_err(|error| at!(TiffError::from_tiff(error)))
-}
-
-/// Resolved sub-IFD pointers + IFD0 entries produced by decomposing the EXIF
-/// blob, ready to be written into the main image directory.
-///
-/// `exif_offset`/`gps_offset` are the file offsets of the already-written EXIF
-/// (34665) / GPS (34853) sub-IFDs, recorded as IFD0 pointer tags (held as raw
-/// `u64` and converted to the file's offset width at write time). `ifd0_entries`
-/// are the blob's IFD0 descriptive tags (Make/Copyright/…) to write into IFD0.
-#[cfg(feature = "zencodec")]
-struct ResolvedSubIfds<'a> {
-    exif_offset: Option<u64>,
-    gps_offset: Option<u64>,
-    ifd0_entries: &'a [ExifEntry],
+        .map_err(|e| at!(TiffError::from_tiff(e)))
 }
 
 /// Write a single image plus metadata tags using the `new_image` flow.
@@ -733,8 +649,6 @@ pub(crate) fn write_image_with_meta<
     data: &[u8],
     meta: &TiffEncodeMeta,
 ) -> Result<()> {
-    use tiff::encoder::colortype;
-
     // 1. Decompose the EXIF blob into IFD0 / EXIF / GPS entries, then write the
     //    EXIF and GPS sub-IFDs before the main image so their offsets are known.
     //    A malformed blob decomposes to all-empty (skipped, never fatal).
@@ -745,122 +659,7 @@ pub(crate) fn write_image_with_meta<
         .unwrap_or_default();
     let exif_offset = write_sub_ifd(enc, &decomposed.exif)?;
     let gps_offset = write_sub_ifd(enc, &decomposed.gps)?;
-    let subs = ResolvedSubIfds {
-        exif_offset,
-        gps_offset,
-        ifd0_entries: &decomposed.ifd0,
-    };
-
-    let layout = desc.layout().order();
-    let ct = desc.layout().sample();
-    let alpha = Some(tiff_alpha_sample(desc));
-
-    match (layout, ct) {
-        // Gray
-        (ChannelOrder::Gray, SampleType::U8) => {
-            write_one_image::<_, _, colortype::Gray8>(enc, width, height, data, meta, &subs, None)?;
-        }
-        (ChannelOrder::Gray, SampleType::U16) => {
-            let samples = as_u16_slice(data)?;
-            write_one_image::<_, _, colortype::Gray16>(
-                enc, width, height, &samples, meta, &subs, None,
-            )?;
-        }
-        (ChannelOrder::Gray, SampleType::F32) => {
-            let samples = as_f32_slice(data)?;
-            write_one_image::<_, _, colortype::Gray32Float>(
-                enc, width, height, &samples, meta, &subs, None,
-            )?;
-        }
-
-        // GrayAlpha uses the Gray colortype with one extra sample.
-        (ChannelOrder::GrayAlpha, SampleType::U8) => {
-            write_one_image::<_, _, colortype::Gray8>(
-                enc, width, height, data, meta, &subs, alpha,
-            )?;
-        }
-        (ChannelOrder::GrayAlpha, SampleType::U16) => {
-            let samples = as_u16_slice(data)?;
-            write_one_image::<_, _, colortype::Gray16>(
-                enc, width, height, &samples, meta, &subs, alpha,
-            )?;
-        }
-        (ChannelOrder::GrayAlpha, SampleType::F32) => {
-            let samples = as_f32_slice(data)?;
-            write_one_image::<_, _, colortype::Gray32Float>(
-                enc, width, height, &samples, meta, &subs, alpha,
-            )?;
-        }
-
-        // RGB
-        (ChannelOrder::Rgb, SampleType::U8) => {
-            write_one_image::<_, _, colortype::RGB8>(enc, width, height, data, meta, &subs, None)?;
-        }
-        (ChannelOrder::Rgb, SampleType::U16) => {
-            let samples = as_u16_slice(data)?;
-            write_one_image::<_, _, colortype::RGB16>(
-                enc, width, height, &samples, meta, &subs, None,
-            )?;
-        }
-        (ChannelOrder::Rgb, SampleType::F32) => {
-            let samples = as_f32_slice(data)?;
-            write_one_image::<_, _, colortype::RGB32Float>(
-                enc, width, height, &samples, meta, &subs, None,
-            )?;
-        }
-
-        // RGBA
-        (ChannelOrder::Rgba, SampleType::U8) => {
-            write_one_image::<_, _, colortype::RGBA8>(
-                enc, width, height, data, meta, &subs, alpha,
-            )?;
-        }
-        (ChannelOrder::Rgba, SampleType::U16) => {
-            let samples = as_u16_slice(data)?;
-            write_one_image::<_, _, colortype::RGBA16>(
-                enc, width, height, &samples, meta, &subs, alpha,
-            )?;
-        }
-        (ChannelOrder::Rgba, SampleType::F32) => {
-            let samples = as_f32_slice(data)?;
-            write_one_image::<_, _, colortype::RGBA32Float>(
-                enc, width, height, &samples, meta, &subs, alpha,
-            )?;
-        }
-
-        _ => {
-            return Err(at!(TiffError::InvalidInput(alloc::format!(
-                "cannot encode {layout:?}/{ct:?} to TIFF"
-            ))));
-        }
-    }
-
-    Ok(())
-}
-
-/// Write one image directory: tags first (ICC/XMP/orientation, the blob's IFD0
-/// descriptive tags, and the EXIF/GPS sub-IFD pointers), then pixel data.
-#[track_caller]
-#[cfg(feature = "zencodec")]
-fn write_one_image<W, K, C>(
-    enc: &mut tiff::encoder::TiffEncoder<W, K>,
-    width: u32,
-    height: u32,
-    samples: &[C::Inner],
-    meta: &TiffEncodeMeta,
-    subs: &ResolvedSubIfds<'_>,
-    extra: Option<ExtraSamples>,
-) -> Result<()>
-where
-    W: std::io::Write + std::io::Seek,
-    K: tiff::encoder::TiffKind,
-    C: tiff::encoder::colortype::ColorType,
-    [C::Inner]: tiff::encoder::TiffValue,
-{
-    let mut image = image_with_extras::<_, _, C>(enc, width, height, extra)?;
-    {
-        let dir = image.encoder();
-
+    write_image(enc, width, height, desc, data, |dir| {
         if let Some(icc) = meta.icc.as_deref() {
             write_icc_profile(dir, icc)?;
         }
@@ -877,24 +676,21 @@ where
         }
         // The blob's IFD0 descriptive tags (Make/Model/Copyright/DateTime/…)
         // belong in the output IFD0, alongside the structural tags above.
-        for entry in subs.ifd0_entries {
+        for entry in &decomposed.ifd0 {
             write_exif_entry(dir, entry)?;
         }
-        if let Some(off) = subs.exif_offset {
+        if let Some(off) = exif_offset {
             let off = K::convert_offset(off).map_err(|e| at!(TiffError::from_tiff(e)))?;
             dir.write_tag(Tag::ExifDirectory, off)
                 .map_err(|e| at!(TiffError::from_tiff(e)))?;
         }
-        if let Some(off) = subs.gps_offset {
+        if let Some(off) = gps_offset {
             let off = K::convert_offset(off).map_err(|e| at!(TiffError::from_tiff(e)))?;
             dir.write_tag(Tag::GpsDirectory, off)
                 .map_err(|e| at!(TiffError::from_tiff(e)))?;
         }
-    }
-    image
-        .write_data(samples)
-        .map_err(|e| at!(TiffError::from_tiff(e)))?;
-    Ok(())
+        Ok(())
+    })
 }
 
 /// The EXIF blob decomposed into the output TIFF's native IFDs.
@@ -1214,7 +1010,6 @@ fn is_ifd0_descriptive_tag(tag: u16) -> bool {
 /// written, `false` if the type/count was unsupported or malformed.
 /// Write the ICC profile (tag 34675) with field type UNDEFINED, which ICC.1
 /// Annex B requires; `write_tag` with a byte slice would type it BYTE.
-#[cfg(feature = "zencodec")]
 fn write_icc_profile<W: std::io::Write + std::io::Seek, K: tiff::encoder::TiffKind>(
     dir: &mut tiff::encoder::DirectoryEncoder<'_, W, K>,
     icc: &[u8],

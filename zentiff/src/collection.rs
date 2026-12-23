@@ -31,12 +31,23 @@ const DEFAULT_TOTAL_PIXELS: u64 = 480_000_000;
 /// without decompressing pixels. Both Classic TIFF and BigTIFF are supported.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default)]
-pub struct TiffCollectionFactory;
+pub struct TiffCollectionFactory {
+    native_samples: bool,
+}
 
 impl TiffCollectionFactory {
     /// Create a TIFF collection factory.
     pub const fn new() -> Self {
-        Self
+        Self {
+            native_samples: false,
+        }
+    }
+
+    /// Apply [`TiffDecodeConfig::with_native_samples`] to each selected page.
+    #[must_use]
+    pub const fn with_native_samples(mut self, native: bool) -> Self {
+        self.native_samples = native;
+        self
     }
 }
 
@@ -68,6 +79,7 @@ impl CollectionFactory for TiffCollectionFactory {
         let limits = context.limits.unwrap_or_default();
         let mut unsupported = limits;
         unsupported.max_pixels = None;
+        unsupported.max_memory_bytes = None;
         unsupported.max_input_bytes = None;
         unsupported.max_output_bytes = None;
         unsupported.max_width = None;
@@ -90,6 +102,10 @@ impl CollectionFactory for TiffCollectionFactory {
                 .or(Some(TiffDecodeConfig::DEFAULT_MAX_PIXELS)),
             max_width: limits.max_width,
             max_height: limits.max_height,
+            native_samples: self.native_samples,
+            max_memory_bytes: limits
+                .max_memory_bytes
+                .or(Some(TiffDecodeConfig::DEFAULT_MAX_MEMORY)),
             ..TiffDecodeConfig::default()
         };
         let layout = header(data).ok_or_else(invalid_ifd)?;
@@ -491,11 +507,9 @@ fn write_pages<K: tiff::encoder::TiffKind>(
         encoder = page.with_pixels(|view| {
             let mut encoder = encoder.with_predictor(config.effective_predictor(view.format()));
             let format = view.format();
-            if !format.layout().packing().is_full()
-                || format.color().alpha() == zenpixels::AlphaMode::Premultiplied
-            {
+            if !format.layout().packing().is_full() {
                 return Err(at!(TiffError::UnsupportedFeature(
-                    "TIFF page requires full-width samples with straight alpha".into()
+                    "TIFF page requires full-width samples".into()
                 ))
                 .into());
             }
