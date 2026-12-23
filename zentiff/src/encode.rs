@@ -2,14 +2,13 @@
 
 use crate::tiff;
 use crate::tiff::tags::ExtraSamples;
-#[cfg(feature = "zencodec")]
 use crate::tiff::tags::Tag;
 use alloc::vec::Vec;
 use enough::Stop;
 use tiff::encoder::colortype::{self, ColorType};
 use tiff::tags::{PhotometricInterpretation, SampleFormat};
 use whereat::{ResultAtExt, at};
-use zenpixels::{AlphaMode, ChannelOrder, PixelFormat, PixelView, SampleType};
+use zenpixels::{AlphaMode, ChannelOrder, Orientation, PixelFormat, PixelView, SampleType};
 
 use crate::error::{Result, TiffError};
 
@@ -35,8 +34,8 @@ pub(crate) struct TiffEncodeMeta {
     /// that the encoder sets itself (orientation, resolution, strip layout) and
     /// the IFD-pointer tags (0x8769/0x8825/0xA005) are reconstructed, not copied.
     pub exif: Option<Vec<u8>>,
-    /// EXIF orientation value (1-8) → IFD0 tag 274.
-    pub orientation: Option<u16>,
+    /// Pending display transform for IFD0 tag 274.
+    pub orientation: Orientation,
 }
 
 /// Compression method for TIFF encoding.
@@ -385,7 +384,8 @@ fn effective_predictor(
 /// Supports Gray, RGB and CMYK with optional alpha in full-width
 /// unsigned and signed 8/16/32/64-bit or IEEE 16/32/64-bit samples.
 ///
-/// An active ICC profile is embedded without changing the samples.
+/// An active ICC profile and pending orientation are embedded without rotating
+/// the raster. Opaque alpha is written at full opacity.
 /// The `cancel` signal is checked before encoding and again once the pixels
 /// are gathered, before image-tiff compresses and writes them in one call; pass
 /// `&Unstoppable` when cancellation is not needed.
@@ -436,9 +436,7 @@ fn encode_impl(
     }
     let width = pixels.width();
     let height = pixels.height();
-    let data = pixels
-        .to_contiguous_bytes()
-        .map_err(|err| err.map_error(TiffError::from))?;
+    let data = encode_bytes(pixels, cancel)?;
 
     let compression = config.compression.to_tiff()?;
     let predictor = config.effective_predictor(desc);
@@ -457,6 +455,7 @@ fn encode_impl(
                 return Ok(buf.into_inner());
             }
             write_image(&mut enc, width, height, desc, &data, |dir| {
+                write_orientation(dir, pixels.orientation())?;
                 if let Some(profile) = active_icc(desc) {
                     write_icc_profile(dir, profile)?;
                 }
@@ -477,6 +476,69 @@ fn encode_impl(
     }
 
     Ok(buf.into_inner())
+}
+
+// Opaque describes the signal, but only an all_opaque claim guarantees the
+// stored alpha samples are canonical. TIFF readers will use those samples.
+pub(crate) fn encode_bytes<'a>(
+    pixels: &PixelView<'a>,
+    cancel: &dyn Stop,
+) -> Result<std::borrow::Cow<'a, [u8]>> {
+    let layout = pixels.format().layout();
+    if pixels.format().alpha() != AlphaMode::Opaque
+        || !layout.order().has_alpha_slot()
+        || pixels.attached_claims().all_opaque
+    {
+        return pixels
+            .to_contiguous_bytes()
+            .map_err(|err| err.map_error(TiffError::from));
+    }
+    let alpha: &[u8] = match layout.sample() {
+        SampleType::U8 => &u8::MAX.to_ne_bytes(),
+        SampleType::U16 => &u16::MAX.to_ne_bytes(),
+        SampleType::U32 => &u32::MAX.to_ne_bytes(),
+        SampleType::U64 => &u64::MAX.to_ne_bytes(),
+        SampleType::I8 => &i8::MAX.to_ne_bytes(),
+        SampleType::I16 => &i16::MAX.to_ne_bytes(),
+        SampleType::I32 => &i32::MAX.to_ne_bytes(),
+        SampleType::I64 => &i64::MAX.to_ne_bytes(),
+        SampleType::F16 => &0x3c00u16.to_ne_bytes(),
+        SampleType::F32 => &1.0f32.to_ne_bytes(),
+        SampleType::F64 => &1.0f64.to_ne_bytes(),
+        _ => {
+            return Err(at!(TiffError::InvalidInput(
+                "unsupported opaque sample".into()
+            )));
+        }
+    };
+    let bpp = layout.bytes_per_pixel();
+    let len = pixels
+        .row_bytes()
+        .checked_mul(pixels.height() as usize)
+        .ok_or_else(|| at!(TiffError::IntSizeOverflow))?;
+    let mut bytes = crate::alloc_util::vec_with_capacity(Default::default(), true, len)?;
+    for row in pixels.rows() {
+        for chunk in row.chunks(8192 * bpp) {
+            cancel.check().map_err(|e| at!(TiffError::from(e)))?;
+            let start = bytes.len();
+            bytes.extend_from_slice(chunk);
+            for pixel in bytes[start..].chunks_exact_mut(bpp) {
+                pixel[bpp - alpha.len()..].copy_from_slice(alpha);
+            }
+        }
+    }
+    Ok(std::borrow::Cow::Owned(bytes))
+}
+
+fn write_orientation<W: std::io::Write + std::io::Seek, K: tiff::encoder::TiffKind>(
+    dir: &mut tiff::encoder::DirectoryEncoder<'_, W, K>,
+    orientation: Orientation,
+) -> Result<()> {
+    if !orientation.is_identity() {
+        dir.write_tag(Tag::Orientation, u16::from(orientation.to_exif()))
+            .map_err(|e| at!(TiffError::from_tiff(e)))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn active_icc(desc: &PixelFormat) -> Option<&alloc::sync::Arc<[u8]>> {
@@ -668,12 +730,7 @@ pub(crate) fn write_image_with_meta<
             dir.write_tag(Tag::Unknown(700), xmp)
                 .map_err(|e| at!(TiffError::from_tiff(e)))?;
         }
-        if let Some(orient) = meta.orientation
-            && orient != 0
-        {
-            dir.write_tag(Tag::Orientation, orient)
-                .map_err(|e| at!(TiffError::from_tiff(e)))?;
-        }
+        write_orientation(dir, meta.orientation)?;
         // The blob's IFD0 descriptive tags (Make/Model/Copyright/DateTime/…)
         // belong in the output IFD0, alongside the structural tags above.
         for entry in &decomposed.ifd0 {

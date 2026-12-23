@@ -58,6 +58,9 @@ caller-provided buffer. The native encoder defaults to LZW.
 - Encode full-width Gray, RGB, and CMYK samples with optional alpha in all
   eleven numeric types. The writer records associated and straight alpha
   with `ExtraSamples` and embeds the active ICC profile.
+  Opaque alpha is written at full opacity. The writer records pending
+  pixel orientation without rotating the raster. Conflicting nonidentity
+  orientations on pixels and metadata return an error.
 - Enable `collections` and register `collection::TiffCollectionFactory` with
   zencodec to enumerate pages and SubIFDs, decode an image by ID, or encode a
   multipage TIFF with `collection::encode_pages`.
