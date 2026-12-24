@@ -92,6 +92,11 @@ jobs:
         if: runner.os == 'Linux' && runner.arch == 'X64'
         run: cargo test --locked --no-default-features --features jpeg-legacy --test jpeg_libjpeg_turbo
 
+      - name: Test streaming Zstandard without the buffered decoder
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: >-
+          cargo test --locked --no-default-features --features zstd-safe-rust,lerc,zencodec --test backend codec_stop::
+
       - name: Test inventory disabled and sans-I/O with zencodec enabled
         run: cargo test -p zentiff --features zencodec --test inventory_feature --test shared_contracts --test sansio
 

@@ -26,8 +26,8 @@ templates, typical and deterministic prediction, SDRST, AT, NEWLEN, differential
 
 12-bit JPEG needs a libtiff on libjpeg-turbo 3 (its 8/12-bit dual mode): `build-libtiff-jpeg12.sh`
 builds libjpeg-turbo 3.2.0 (SHA-256 pinned, as zenjpeg's oracle) and libtiff 4.7.2 on it, and
-`gen_jpeg12.sh` writes 12-bit JPEG TIFFs with it. image-tiff's zune-jpeg has no 12-bit decoding;
-zentiff decodes these pages with zenjpeg (its `tests/jpeg_12bit.rs` records the comparison).
+`gen_jpeg12.sh` writes 12-bit JPEG TIFFs with it. The compatibility reader is 8-bit only.
+Zentiff decodes these pages with zenjpeg (its `tests/jpeg_12bit.rs` records the comparison).
 libtiff's 12-bit JPEG reader never writes the last sample of a row with an odd sample count.
 
 Results land in `<out>/results.tsv`; `header.txt` records the libtiff version, the image-tiff
@@ -43,8 +43,8 @@ commit and the host.
   buffer and the next row is misread; its FAX3_DEBUG trace shows the row after such an end
   decoding from the padding.
 - Old-style JPEG (6): libtiff returns the raw subsampled components; image-tiff returns
-  full-resolution YCbCr, upsampled by its JPEG decoder (zune-jpeg), so chroma differs and
-  luma is within 1 (zune-jpeg's IDCT).
+  full-resolution YCbCr upsampled by zenjpeg. Luma matches exactly on the five corpus
+  fixtures. Chroma differs from nearest-neighbor expansion.
 - JBIG (34661): libtiff refuses multi-strip JBIG; image-tiff decodes each strip's
   image entity (138 multi-strip files match libjbig called strip by strip). Three-line JBIG
   with one-line stripes and no typical prediction, as jbigkit 2.1 writes it for wide images,

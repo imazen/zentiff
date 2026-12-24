@@ -126,6 +126,7 @@ impl Header {
         geometry: &Geometry,
         first_chunk: &[u8],
         limit: usize,
+        stop: &dyn enough::Stop,
     ) -> TiffResult<Header> {
         let samples = match geometry.samples {
             1 | 3 => usize::from(geometry.samples),
@@ -133,19 +134,19 @@ impl Header {
         };
         let file_size = reader.seek(SeekFrom::End(0))?;
 
-        // The interchange-format stream, clamped to the file as libtiff clamps it.
+        // Without a declared extent, reading through EOF could consume
+        // unrelated directories, metadata and trailing bytes.
         let mut jif = Vec::new();
-        if tags.interchange_format != 0 && tags.interchange_format < file_size {
-            let available = file_size - tags.interchange_format;
-            let len = match tags.interchange_format_length {
-                0 => available,
-                n => n.min(available),
-            };
+        if tags.interchange_format != 0 {
+            let len = tags.interchange_format_length;
+            if len == 0 || len > file_size.saturating_sub(tags.interchange_format) {
+                return Err(corrupt("missing or invalid JPEGInterchangeFormatLength"));
+            }
             if len > limit as u64 {
                 return Err(TiffError::LimitsExceeded);
             }
             reader.seek(SeekFrom::Start(tags.interchange_format))?;
-            reader.take(len).read_to_end(&mut jif)?;
+            jif = super::stream::read_chunk(&mut *reader, len, stop)?;
         }
 
         // Subsampling: the frame header's when the stream has one, otherwise the tag's.
@@ -167,12 +168,16 @@ impl Header {
             pos: 0,
         };
         loop {
+            stop.check()?;
             if input.peek()? != 0xFF {
                 break;
             }
             input.byte()?;
             let mut marker = input.byte()?;
             while marker == 0xFF {
+                if input.pos.is_multiple_of(16384) {
+                    stop.check()?;
+                }
                 marker = input.byte()?;
             }
             match marker {
@@ -343,7 +348,14 @@ impl Header {
             tables.extend_from_slice(segment);
         }
         let (leading, first_chunk_header) = if header_end <= jif.len() {
-            (jif[header_end..].to_vec(), 0)
+            (
+                super::stream::read_chunk(
+                    &jif[header_end..],
+                    (jif.len() - header_end) as u64,
+                    stop,
+                )?,
+                0,
+            )
         } else {
             (Vec::new(), header_end - jif.len())
         };
@@ -360,10 +372,36 @@ impl Header {
     }
 
     /// One JPEG stream for a chunk of `rows` stored rows.
-    pub(crate) fn chunk_stream(&self, first: bool, chunk: &[u8], rows: u32) -> TiffResult<Vec<u8>> {
+    pub(crate) fn chunk_stream(
+        &self,
+        first: bool,
+        chunk: &[u8],
+        rows: u32,
+        limit: usize,
+        stop: &dyn enough::Stop,
+    ) -> TiffResult<Vec<u8>> {
         let rows = u16::try_from(rows).map_err(|_| corrupt("height does not fit a JPEG frame"))?;
         let n = self.frame.len() as u8;
-        let mut out = Vec::with_capacity(self.tables.len() + chunk.len() + 64);
+        let (leading, body) = if first {
+            (
+                &self.leading[..],
+                chunk
+                    .get(self.first_chunk_header..)
+                    .ok_or_else(|| corrupt("truncated first chunk"))?,
+            )
+        } else {
+            (&[][..], chunk)
+        };
+        // SOI, optional DRI, SOF, SOS and EOI, plus five bytes per component.
+        let markers = 22 + 5 * usize::from(n) + if self.restart_interval != 0 { 6 } else { 0 };
+        let len = [self.tables.len(), leading.len(), body.len()]
+            .into_iter()
+            .try_fold(markers, usize::checked_add)
+            .filter(|&n| n <= limit)
+            .ok_or(TiffError::LimitsExceeded)?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(len)
+            .map_err(|_| TiffError::LimitsExceeded)?;
         out.extend_from_slice(&[0xFF, SOI]);
         out.extend_from_slice(&self.tables);
         if self.restart_interval != 0 {
@@ -382,13 +420,12 @@ impl Header {
             out.extend_from_slice(component);
         }
         out.extend_from_slice(&[0, 63, 0]);
-        if first {
-            out.extend_from_slice(&self.leading);
-            out.extend_from_slice(chunk.get(self.first_chunk_header..).unwrap_or_default());
-        } else {
-            out.extend_from_slice(chunk);
+        for block in leading.chunks(16384).chain(body.chunks(16384)) {
+            stop.check()?;
+            out.extend_from_slice(block);
         }
         out.extend_from_slice(&[0xFF, EOI]);
+        debug_assert_eq!(out.len(), len);
         Ok(out)
     }
 }

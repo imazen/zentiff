@@ -22,10 +22,12 @@ pub(crate) fn decode(
     width: usize,
     row_bytes: usize,
     rows: usize,
+    stop: &dyn enough::Stop,
 ) -> TiffResult<Vec<u8>> {
     let mut out = vec![0xffu8; row_bytes * rows];
     let mut pos = 0;
     for (y, row) in out.chunks_exact_mut(row_bytes.max(1)).enumerate() {
+        stop.check()?;
         let Some(&opcode) = data.get(pos) else {
             break;
         };
@@ -50,6 +52,9 @@ pub(crate) fn decode(
                 // the last one set in a byte read as 0, as in libtiff.
                 let mut pixels = 0usize;
                 loop {
+                    if pos % 1024 == 0 {
+                        stop.check()?;
+                    }
                     let gray = code >> 6;
                     let mut count = code & 0x3f;
                     while count > 0 && pixels < width && pixels / 4 < row_bytes {

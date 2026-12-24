@@ -84,6 +84,7 @@ pub(crate) fn decode(
     compressed: &[u8],
     chunk: &PixarLogChunk,
     limit: usize,
+    stop: &dyn enough::Stop,
 ) -> TiffResult<Vec<u8>> {
     // libtiff's PixarLogGuessDataFmt. The 11-bit and 12-bit formats come out as 16-bit words,
     // which this crate would read as packed samples; they are not taken.
@@ -106,45 +107,45 @@ pub(crate) fn decode(
         return Err(TiffError::LimitsExceeded);
     }
     let mut raw = Vec::with_capacity(token_bytes);
-    super::stream::deflate_reader(compressed)
+    super::stream::deflate_reader(compressed, stop)
         .take(token_bytes as u64)
         .read_to_end(&mut raw)
-        .map_err(|e| corrupt(&e.to_string()))?;
+        .map_err(|e| match TiffError::from(e) {
+            e @ TiffError::Stopped(_) => e,
+            other => corrupt(&other.to_string()),
+        })?;
     if raw.len() < token_bytes {
         return Err(corrupt("not enough data"));
     }
-    let mut tokens: Vec<u16> = raw
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|&b| match chunk.byte_order {
-            ByteOrder::LittleEndian => u16::from_le_bytes(b),
-            ByteOrder::BigEndian => u16::from_be_bytes(b),
-        })
-        .collect();
-
-    // Undo the differencing: each sample adds the one a pixel to the left, modulo 2^16, and
-    // the table lookup keeps the low 11 bits.
-    if chunk.stride > 0 {
-        for row in tokens.chunks_exact_mut(row_len.max(1)) {
-            for i in chunk.stride..row.len() {
-                row[i] = row[i].wrapping_add(row[i - chunk.stride]);
+    // Fold differencing and table lookup into one cancellable pass. Only
+    // the previous pixel is needed, even for a very wide strip.
+    let tables = tables();
+    let mut previous = vec![0u16; chunk.stride];
+    let mut out = Vec::new();
+    let bytes = samples
+        .checked_mul(usize::from(chunk.bits_per_sample / 8))
+        .ok_or(TiffError::LimitsExceeded)?;
+    out.try_reserve_exact(bytes)
+        .map_err(|_| TiffError::LimitsExceeded)?;
+    for row in raw.as_chunks::<2>().0.chunks(row_len.max(1)) {
+        previous.fill(0);
+        for (i, &b) in row.iter().enumerate() {
+            if i.is_multiple_of(8192) {
+                stop.check()?;
+            }
+            let delta = match chunk.byte_order {
+                ByteOrder::LittleEndian => u16::from_le_bytes(b),
+                ByteOrder::BigEndian => u16::from_be_bytes(b),
+            };
+            let sample = &mut previous[i % chunk.stride];
+            *sample = sample.wrapping_add(delta);
+            let index = usize::from(*sample & CODE_MASK);
+            match format {
+                Format::U8 => out.push(tables.u8[index]),
+                Format::U16 => out.extend_from_slice(&tables.u16[index].to_ne_bytes()),
+                Format::F32 => out.extend_from_slice(&tables.float[index].to_ne_bytes()),
             }
         }
     }
-
-    let tables = tables();
-    let index = |t: u16| usize::from(t & CODE_MASK);
-    let out = match format {
-        Format::U8 => tokens.iter().map(|&t| tables.u8[index(t)]).collect(),
-        Format::U16 => tokens
-            .iter()
-            .flat_map(|&t| tables.u16[index(t)].to_ne_bytes())
-            .collect(),
-        Format::F32 => tokens
-            .iter()
-            .flat_map(|&t| tables.float[index(t)].to_ne_bytes())
-            .collect(),
-    };
     Ok(out)
 }

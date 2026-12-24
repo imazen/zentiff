@@ -60,7 +60,7 @@ impl DecodingSampleBuffer {
         Ok(())
     }
 
-    fn new<T: Default + Copy>(
+    fn new<T: bytemuck::Zeroable>(
         size: usize,
         limits: &Limits,
         from_fn: fn(Vec<T>) -> Self,
@@ -68,7 +68,9 @@ impl DecodingSampleBuffer {
         if size > limits.decoding_buffer_size / core::mem::size_of::<T>() {
             Err(TiffError::LimitsExceeded)
         } else {
-            Ok(from_fn(vec![T::default(); size]))
+            bytemuck::allocation::try_zeroed_vec(size)
+                .map(from_fn)
+                .map_err(|()| TiffError::LimitsExceeded)
         }
     }
 

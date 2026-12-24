@@ -19,6 +19,8 @@ mod entry_reader;
 pub mod ifd;
 mod image;
 mod jbig;
+#[cfg(feature = "jpeg-legacy")]
+mod jpeg;
 #[cfg(feature = "lerc")]
 mod lerc_decode;
 mod logluv;
@@ -29,6 +31,8 @@ mod ojpeg;
 mod pixarlog;
 mod stream;
 mod tag_reader;
+#[cfg(all(not(feature = "zstd"), feature = "zstd-safe-rust"))]
+mod zstd;
 
 pub use self::buffer::{DecodingSampleBuffer, DecodingSampleSlice, DecodingSampleType};
 pub use self::entry_reader::EntryBytesReader;
@@ -1602,11 +1606,12 @@ impl<R: Read + Seek> Decoder<R> {
         buffer: &mut [u8],
         chunk_index: u32,
         layout: &image::ReadoutLayout,
+        stop: &dyn enough::Stop,
     ) -> TiffResult<()> {
         let (image, value_reader, scratch) = self.ensure_image_and_reader()?;
         let offset = image.chunk_file_range(chunk_index)?.0;
         value_reader.reader.goto_offset(offset)?;
-        image.expand_chunk(value_reader, buffer, layout, chunk_index, scratch)?;
+        image.expand_chunk(value_reader, buffer, layout, chunk_index, scratch, stop)?;
         Ok(())
     }
 
@@ -1679,6 +1684,14 @@ impl<R: Read + Seek> Decoder<R> {
     ///
     /// Note that for planar images each chunk contains only one sample of the underlying data.
     pub fn read_chunk(&mut self, chunk_index: u32) -> TiffResult<DecodingSampleBuffer> {
+        self.read_chunk_with_stop(chunk_index, &enough::Unstoppable)
+    }
+
+    pub(crate) fn read_chunk_with_stop(
+        &mut self,
+        chunk_index: u32,
+        stop: &dyn enough::Stop,
+    ) -> TiffResult<DecodingSampleBuffer> {
         let image = self.ensure_image()?;
 
         let (width, height) = image.chunk_data_dimensions(chunk_index)?;
@@ -1688,7 +1701,12 @@ impl<R: Read + Seek> Decoder<R> {
             .result_extent_for_planes(0..1)?
             .to_result_buffer(&self.value_reader.limits)?;
 
-        self.read_chunk_to_bytes(result.as_buffer(0).as_bytes_mut(), chunk_index, &readout)?;
+        self.read_chunk_to_bytes(
+            result.as_buffer(0).as_bytes_mut(),
+            chunk_index,
+            &readout,
+            stop,
+        )?;
 
         Ok(result)
     }
@@ -1707,7 +1725,7 @@ impl<R: Read + Seek> Decoder<R> {
         let layout = image.readout_for_size(width, height)?;
         layout.assert_min_layout(buffer)?;
 
-        self.read_chunk_to_bytes(buffer, chunk_index, &layout)?;
+        self.read_chunk_to_bytes(buffer, chunk_index, &layout, &enough::Unstoppable)?;
 
         Ok(())
     }
@@ -1734,7 +1752,12 @@ impl<R: Read + Seek> Decoder<R> {
         let extent = layout.result_extent_for_planes(0..1)?;
         buffer.resize_to_extent(extent, &self.value_reader.limits)?;
 
-        self.read_chunk_to_bytes(buffer.as_buffer(0).as_bytes_mut(), chunk_index, &layout)?;
+        self.read_chunk_to_bytes(
+            buffer.as_buffer(0).as_bytes_mut(),
+            chunk_index,
+            &layout,
+            &enough::Unstoppable,
+        )?;
 
         Ok(())
     }
@@ -1791,6 +1814,7 @@ impl<R: Read + Seek> Decoder<R> {
                 readout,
                 chunk,
                 scratch,
+                &enough::Unstoppable,
             )?;
         }
 
@@ -1962,6 +1986,14 @@ impl<R: Read + Seek> Decoder<R> {
     /// Returns an error if the buffer fits less than one plane. In particular, for non-planar
     /// images returns an error if the buffer does not fit the required size.
     pub fn read_image_bytes(&mut self, buffer: &mut [u8]) -> TiffResult<()> {
+        self.read_image_bytes_with_stop(buffer, &enough::Unstoppable)
+    }
+
+    pub(crate) fn read_image_bytes_with_stop(
+        &mut self,
+        buffer: &mut [u8],
+        stop: &dyn enough::Stop,
+    ) -> TiffResult<()> {
         let (image, value_reader, scratch) = self.ensure_image_and_reader()?;
         let readout = image.readout_for_image()?;
 
@@ -1996,6 +2028,7 @@ impl<R: Read + Seek> Decoder<R> {
                     readout,
                     chunk,
                     scratch,
+                    stop,
                 )?;
             }
         }

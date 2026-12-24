@@ -234,7 +234,7 @@ Ordered so that each step lands on its own with tests.
 ### Step 6: codecs inside TIFF
 
 - Decode coverage today, through image-tiff: none, LZW, Deflate (8 and
-  32946), PackBits, CCITT Group 3 and 4, JPEG (zune-jpeg), WebP, ZSTD,
+  32946), PackBits, CCITT Group 3 and 4, JPEG (zenjpeg), WebP, ZSTD,
   SGILog/SGILog24, and in the fork CCITT RLE (2) and Group 3 2D (fork
   `19ab3adb`). Missing: LERC 34887 (+ tag 50674), LZMA 34925, JPEG XL 50002 (GDAL ≤ 3.10) and
   52546 (DNG 1.7; GDAL ≥ 3.11 writes this), JPEG 2000 33003/33005 (Aperio),

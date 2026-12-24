@@ -439,9 +439,8 @@ impl Default for TiffDecodeConfig {
 /// intermediate buffer, 1 MiB per-IFD value) and only *tighten* the two
 /// buffers toward `max_memory_bytes` — never loosen. The per-IFD value limit
 /// follows the decode buffer (see the note in the body). A single decoding/intermediate buffer
-/// should never need to exceed the whole-image memory budget, so capping both
-/// at `max_memory_bytes` bounds the per-segment allocations without rejecting
-/// any image that already fits under the pixel/memory cap.
+/// should never exceed the whole-image memory budget. The validated
+/// whole-image raster has a separate allocation limit.
 pub(crate) fn derive_tiff_limits(config: &TiffDecodeConfig) -> tiff::decoder::Limits {
     let mut limits = tiff::decoder::Limits::default();
     if let Some(max_mem) = config.max_memory_bytes {
@@ -455,10 +454,36 @@ pub(crate) fn derive_tiff_limits(config: &TiffDecodeConfig) -> tiff::decoder::Li
     // would drop ICC profiles and XMP packets over 1 MiB. Tie it to the
     // decoding buffer instead: the in-memory bound image-tiff also applies
     // (`decoding_buffer_size / size_of::<Value>()` elements) is the stricter
-    // of the two, so no allocation grows. IFD0's own tags are parsed by
-    // `Decoder::new` before `with_limits` and keep image-tiff's defaults.
+    // of the two, so no allocation grows.
     limits.ifd_value_size = limits.decoding_buffer_size;
     limits
+}
+
+fn open_decoder<R: std::io::Read + std::io::Seek>(
+    reader: R,
+    limits: tiff::decoder::Limits,
+) -> Result<tiff::decoder::Decoder<R>> {
+    // Apply the budget before parsing IFD0, including its strip/tile tables.
+    let mut decoder = tiff::decoder::Decoder::open(reader)
+        .map_err(|e| at!(TiffError::from_tiff(e)))?
+        .with_limits(limits);
+    decoder
+        .next_image()
+        .map_err(|e| at!(TiffError::from_tiff(e)))?;
+    Ok(decoder)
+}
+
+/// Called after checking pixel count, dimensions and peak memory. Only
+/// the final raster allocation may exceed the backend's 256 MiB default.
+fn raster_limits(width: u32, height: u32, bpp: usize) -> Result<tiff::decoder::Limits> {
+    let decoding_buffer_size = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(bpp))
+        .ok_or_else(|| at!(TiffError::IntSizeOverflow))?;
+    Ok(tiff::decoder::Limits {
+        decoding_buffer_size,
+        ..Default::default()
+    })
 }
 
 /// Compute DPI from resolution values and unit.
@@ -561,7 +586,8 @@ fn summarize_pages<R: std::io::Read + std::io::Seek>(
     decoder: &mut tiff::decoder::Decoder<R>,
     info: &mut TiffInfo,
     inspect_supplements: bool,
-) {
+    cancel: &dyn Stop,
+) -> Result<()> {
     let mut count = 0u32;
     loop {
         count = count.saturating_add(1);
@@ -594,7 +620,11 @@ fn summarize_pages<R: std::io::Read + std::io::Seek>(
                 });
             }
         }
-        if !decoder.more_images() || decoder.next_image().is_err() {
+        if !decoder.more_images() {
+            break;
+        }
+        cancel.check().map_err(|e| at!(TiffError::from(e)))?;
+        if decoder.next_image().is_err() {
             break;
         }
     }
@@ -603,6 +633,7 @@ fn summarize_pages<R: std::io::Read + std::io::Seek>(
         info.primary_pages = count;
     }
     let _ = decoder.seek_to_image(0);
+    Ok(())
 }
 
 /// Populates ICC, EXIF, XMP, IPTC, resolution, orientation, compression,
@@ -641,22 +672,25 @@ fn extract_metadata<R: std::io::Read + std::io::Seek>(
 
 /// Probe TIFF metadata without decoding pixels.
 #[track_caller]
-// TODO: migrate to Decoder::open() + next_image() when tiff 0.12 releases
 pub fn probe(data: &[u8]) -> Result<TiffInfo> {
+    probe_with_config(data, &TiffDecodeConfig::default(), &enough::Unstoppable)
+}
+
+pub(crate) fn probe_with_config(
+    data: &[u8],
+    config: &TiffDecodeConfig,
+    cancel: &dyn Stop,
+) -> Result<TiffInfo> {
+    cancel.check().map_err(|e| at!(TiffError::from(e)))?;
     // Mirror `decode`: the entire image-tiff interaction (open + dimension /
     // colortype reads + metadata extraction) runs inside `catch_unwind`,
     // because a crafted IFD/strip-offset can panic in image-tiff's metadata
     // layer. A caught panic maps to a `TiffError::Decode`.
     let guarded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<TiffInfo> {
         let cursor = std::io::Cursor::new(data);
-        let limits = derive_tiff_limits(&TiffDecodeConfig::default());
+        let limits = derive_tiff_limits(config);
         let metadata_limit = limits.ifd_value_size;
-        // Probe has no caller config, so it runs under the DEFAULT decode
-        // limits: image-tiff's IFD-value / intermediate-buffer caps must apply
-        // to metadata reads on untrusted input too (zenextras#3).
-        let mut decoder = tiff::decoder::Decoder::new(cursor)
-            .map_err(|e| at!(TiffError::from_tiff(e)))?
-            .with_limits(limits);
+        let mut decoder = open_decoder(cursor, limits)?;
         let (width, height) = decoder
             .dimensions()
             .map_err(|e| at!(TiffError::from_tiff(e)))?;
@@ -668,7 +702,8 @@ pub fn probe(data: &[u8]) -> Result<TiffInfo> {
 
         let mut info = TiffInfo::read_layout(&mut decoder, width, height, color_type)?;
         extract_metadata(&mut decoder, &mut info, metadata_limit);
-        summarize_pages(&mut decoder, &mut info, true);
+        summarize_pages(&mut decoder, &mut info, true, cancel)?;
+        cancel.check().map_err(|e| at!(TiffError::from(e)))?;
 
         Ok(info)
     }));
@@ -691,7 +726,6 @@ pub fn probe(data: &[u8]) -> Result<TiffInfo> {
 /// [`TiffDecodeConfig::with_native_samples`] to forbid these conversions.
 /// Orientation is reported without reordering pixels.
 #[track_caller]
-// TODO: migrate to Decoder::open() + next_image() when tiff 0.12 releases
 pub fn decode(
     data: &[u8],
     config: &TiffDecodeConfig,
@@ -725,12 +759,7 @@ pub(crate) fn decode_selected(
             inner: std::io::Cursor::new(data),
             first_ifd,
         };
-        let mut decoder = tiff::decoder::Decoder::new(cursor)
-            .map_err(|e| at!(TiffError::from_tiff(e)))?
-            // Bound image-tiff's intermediate/decoding-buffer allocations so
-            // an inflated strip/tile count can't allocate large intermediates
-            // under our pixel/memory cap.
-            .with_limits(limits);
+        let mut decoder = open_decoder(cursor, limits)?;
         let (width, height) = decoder
             .dimensions()
             .map_err(|e| at!(TiffError::from_tiff(e)))?;
@@ -763,17 +792,15 @@ pub(crate) fn decode_selected(
         let mut info = TiffInfo::read_layout(&mut decoder, width, height, color_type)?;
         extract_metadata(&mut decoder, &mut info, metadata_limit);
         if first_ifd.is_none() {
-            summarize_pages(&mut decoder, &mut info, false);
+            summarize_pages(&mut decoder, &mut info, false, cancel)?;
         }
 
         let mut descriptor = descriptor_for_info(&info, config.native_samples)?;
 
-        // image-tiff decodes old-style JPEG, but zentiff does not take it yet: its tables sit
-        // at offsets the inventory's IFD walk cannot yet locate (zenmeta's `jpeg_table` rule,
-        // zencodec PR 168), and every decoded byte must be accounted for there.
+        #[cfg(not(feature = "jpeg-legacy"))]
         if info.compression == Some(6) {
             return Err(at!(TiffError::UnsupportedFeature(
-                "old-style JPEG (compression 6) is not decoded yet".into()
+                "old-style JPEG (compression 6) requires the jpeg-legacy feature".into()
             )));
         }
 
@@ -819,18 +846,18 @@ pub(crate) fn decode_selected(
         let (result, num_planes) = match jpeg.or_else(|| fax.map(|result| (result, 1))) {
             Some(result) => result,
             None => {
-                // Use read_image_to_buffer instead of read_image to support planar
-                // images. read_image() only reads the first plane for planar TIFFs
-                // (known bug).
+                // Allocate all planes together. Keep the decoder's metadata
+                // and per-chunk limits independent of the raster size.
                 let mut result = tiff::decoder::DecodingResult::U8(Vec::new());
                 let layout = decoder
-                    .read_image_to_buffer(&mut result)
+                    .image_buffer_layout()
                     .map_err(|e| at!(TiffError::from_tiff(e)))?;
-                if result.as_buffer(0).byte_len() != layout.complete_len {
-                    return Err(at!(TiffError::LimitExceeded(
-                        "cannot fit all TIFF planes".into()
-                    )));
-                }
+                result
+                    .resize_to(&layout, &raster_limits(width, height, output_bpp)?)
+                    .map_err(|e| at!(TiffError::from_tiff(e)))?;
+                decoder
+                    .read_image_bytes_with_stop(result.as_buffer(0).as_bytes_mut(), cancel)
+                    .map_err(|e| at!(TiffError::from_tiff(e)))?;
                 (result, layout.planes)
             }
         };
@@ -910,7 +937,7 @@ pub(crate) fn decode_selected(
     }
 
     if let Some(ycbcr) = ycbcr {
-        ycbcr.convert(&mut result)?;
+        ycbcr.convert(&mut result, cancel)?;
     }
 
     let pixels = convert_to_pixel_buffer(
@@ -932,12 +959,7 @@ pub(crate) fn decode_selected(
         pixels
     };
 
-    if matches!(
-        pixels.format().layout().sample(),
-        SampleType::U8 | SampleType::U16
-    ) && pixels.format().layout().packing().is_full()
-        && let Ok(depth) = zenpixels::sample::ExactDepth::measure(&pixels.as_view())
-    {
+    if let Some(depth) = measure_depth(&pixels, cancel)? {
         pixels.assume_claims(pixels.attached_claims().with_depth(depth));
     }
     cancel.check().map_err(|e| at!(TiffError::from(e)))?;
@@ -945,6 +967,60 @@ pub(crate) fn decode_selected(
         pixels: pixels.with_orientation(info.pending_orientation()),
         info,
     })
+}
+
+/// Verify exact depth in bounded blocks. The smallest depth on the first
+/// block is a lower bound. Rounded sample grids need not nest, so if a later
+/// block rules it out, check the next candidate against *all* blocks.
+fn measure_depth(
+    pixels: &PixelBuf,
+    cancel: &dyn Stop,
+) -> Result<Option<zenpixels::sample::ExactDepth>> {
+    use zenpixels::{PixelRect, sample::ExactDepth};
+    let view = pixels.as_view();
+    const BLOCK: u32 = 65536;
+    let w = view.width().clamp(1, BLOCK);
+    let h = (BLOCK / w).min(view.height()).max(1);
+    let rects = (0..view.height()).step_by(h as usize).flat_map(|y| {
+        (0..view.width()).step_by(w as usize).map(move |x| {
+            PixelRect::new(x, y, w.min(pixels.width() - x), h.min(pixels.height() - y))
+        })
+    });
+    let Some(first) = rects.clone().next() else {
+        return Ok(None);
+    };
+    let block = |rect| view.crop(rect).map_err(|e| e.map_error(TiffError::from));
+    let Ok(prefix) = ExactDepth::measure(&block(first)?) else {
+        return Ok(None);
+    };
+    if w == view.width() && h == view.height() {
+        return Ok(Some(prefix));
+    }
+    let full = prefix.storage().bits();
+    let depth = |c, a| ExactDepth::new(prefix.storage(), prefix.range(), c, a).ok();
+    let minimum = |start, alpha| -> Result<u8> {
+        'candidate: for bits in start..full {
+            let Some(candidate) = (if alpha {
+                depth(full, bits)
+            } else {
+                depth(bits, full)
+            }) else {
+                continue;
+            };
+            for rect in rects.clone().skip(usize::from(bits == start)) {
+                cancel.check().map_err(|e| at!(TiffError::from(e)))?;
+                if !candidate.holds_for(&block(rect)?).unwrap_or(false) {
+                    continue 'candidate;
+                }
+            }
+            return Ok(bits);
+        }
+        Ok(full)
+    };
+    Ok(depth(
+        minimum(prefix.color_bits(), false)?,
+        minimum(prefix.alpha_bits(), true)?,
+    ))
 }
 
 // Substitute only the first-IFD header field. All data and TIFF-relative
@@ -1026,17 +1102,23 @@ impl YCbCrToRgb {
         })
     }
 
-    fn convert(&self, result: &mut tiff::decoder::DecodingResult) -> Result<()> {
+    fn convert(&self, result: &mut tiff::decoder::DecodingResult, cancel: &dyn Stop) -> Result<()> {
         use tiff::decoder::DecodingResult as DR;
         match result {
             DR::U8(buf) if self.bits <= 8 => {
-                for px in buf.as_chunks_mut::<3>().0 {
+                for (i, px) in buf.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                    if i % 8192 == 0 {
+                        cancel.check().map_err(|e| at!(TiffError::from(e)))?;
+                    }
                     let rgb = self.pixel(px.map(f64::from), 255.0);
                     *px = rgb.map(|v| v as u8);
                 }
             }
             DR::U16(buf) if self.bits <= 16 => {
-                for px in buf.as_chunks_mut::<3>().0 {
+                for (i, px) in buf.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                    if i % 8192 == 0 {
+                        cancel.check().map_err(|e| at!(TiffError::from(e)))?;
+                    }
                     let rgb = self.pixel(px.map(f64::from), 65535.0);
                     *px = rgb.map(|v| v as u16);
                 }
@@ -1775,6 +1857,62 @@ fn unpack_palette_indices(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn depth_checks_match_whole_buffer_including_late_color_and_alpha() {
+        use enough::{StopReason, Unstoppable};
+        use zenpixels::sample::ExactDepth;
+        struct Timeout;
+        impl Stop for Timeout {
+            fn check(&self) -> core::result::Result<(), StopReason> {
+                Err(StopReason::TimedOut)
+            }
+        }
+        for (width, height) in [(257, 513), (131073, 1)] {
+            for last in [[0u16, 65535], [16, 65535], [65535, 32768], [1, 2]] {
+                let mut words = [64u16, 65535].repeat((width * height) as usize);
+                let end = words.len();
+                words[end - 2..].copy_from_slice(&last);
+                let format = pixel_spec(ChannelOrder::GrayAlpha, SampleType::U16);
+                let pixels = PixelBuf::from_bytes(
+                    bytemuck::cast_slice(&words).to_vec(),
+                    width,
+                    height,
+                    format,
+                )
+                .unwrap();
+                let expected = ExactDepth::measure(&pixels.as_view()).unwrap();
+                assert_eq!(
+                    measure_depth(&pixels, &Unstoppable).unwrap(),
+                    Some(expected)
+                );
+                assert!(matches!(
+                    measure_depth(&pixels, &Timeout).unwrap_err().error(),
+                    TiffError::Stopped(StopReason::TimedOut)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn validated_raster_has_its_own_exact_limit() {
+        let config = TiffDecodeConfig::default();
+        config.validate(10_000, 10_000, 3, 1).unwrap();
+        let raster = raster_limits(10_000, 10_000, 3).unwrap();
+        assert_eq!(raster.decoding_buffer_size, 300_000_000);
+        assert_eq!(derive_tiff_limits(&config).decoding_buffer_size, 256 << 20);
+        assert_eq!(
+            derive_tiff_limits(&config).intermediate_buffer_size,
+            128 << 20
+        );
+        assert!(
+            config
+                .with_max_memory(300_000_000 + DECODE_SCRATCH_BYTES - 1)
+                .validate(10_000, 10_000, 3, 1)
+                .is_err()
+        );
+        assert!(raster_limits(u32::MAX, u32::MAX, 8).is_err());
+    }
 
     #[test]
     fn default_config_has_limits() {

@@ -819,17 +819,33 @@ impl Image {
             allow(unused_variables)
         )]
         limits: &super::Limits,
+        #[cfg(all(not(feature = "zstd"), feature = "zstd-safe-rust"))] stream_limit: usize,
+        stop: &'r dyn enough::Stop,
     ) -> TiffResult<Box<dyn Read + 'r>> {
+        use super::stream::CheckedReader;
+        // Raw strips already have checkpoints on output blocks and rows.
+        if compression_method == CompressionMethod::None {
+            return Ok(Box::new(reader));
+        }
+        #[cfg(all(not(feature = "zstd"), feature = "zstd-safe-rust"))]
+        if compression_method == CompressionMethod::ZSTD {
+            return Ok(Box::new(super::zstd::reader(
+                reader.take(compressed_length),
+                limits.intermediate_buffer_size,
+                stream_limit.min(limits.decoding_buffer_size),
+                stop,
+            )?));
+        }
+        let reader = CheckedReader::new(reader, stop);
         Ok(match compression_method {
-            CompressionMethod::None => Box::new(reader),
             // The SGILog readers decode whole rows of 4-byte samples.
             CompressionMethod::SgiLog => match samples {
                 1 => Box::new(super::logluv::WholeRows::new(
-                    super::logluv::LogLuv16::new(reader, compressed_length, dimensions.0)?,
+                    super::logluv::LogLuv16::new(reader, compressed_length, dimensions.0, stop)?,
                     dimensions.0 as usize * 4,
                 )),
                 3 => Box::new(super::logluv::WholeRows::new(
-                    super::logluv::LogLuv32::new(reader, compressed_length, dimensions.0)?,
+                    super::logluv::LogLuv32::new(reader, compressed_length, dimensions.0, stop)?,
                     dimensions.0 as usize * 12,
                 )),
                 _ => {
@@ -841,13 +857,13 @@ impl Image {
                 }
             },
             CompressionMethod::SgiLog24 => Box::new(super::logluv::WholeRows::new(
-                super::logluv::LogLuv24::new(reader, compressed_length, dimensions.0)?,
+                super::logluv::LogLuv24::new(reader, compressed_length, dimensions.0, stop)?,
                 dimensions.0 as usize * 12,
             )),
             #[cfg(feature = "lzw")]
-            CompressionMethod::LZW => Box::new(super::stream::LZWReader::new(
-                reader,
-                usize::try_from(compressed_length)?,
+            CompressionMethod::LZW => Box::new(CheckedReader::new(
+                super::stream::LZWReader::new(reader, usize::try_from(compressed_length)?),
+                stop,
             )),
             #[cfg(feature = "zstd")]
             CompressionMethod::ZSTD => {
@@ -861,16 +877,13 @@ impl Image {
                 Box::new(Cursor::new(super::stream::decode_zstd(
                     &compressed,
                     limits.intermediate_buffer_size,
+                    stop,
                 )?))
             }
-            #[cfg(all(not(feature = "zstd"), feature = "zstd-safe-rust"))]
-            CompressionMethod::ZSTD => Box::new(zrip_decode::streaming::FrameDecoder::new(
-                reader.take(compressed_length),
-            )),
             CompressionMethod::PackBits => Box::new(PackBitsReader::new(reader, compressed_length)),
             #[cfg(feature = "deflate")]
             CompressionMethod::Deflate | CompressionMethod::OldDeflate => Box::new(
-                super::stream::deflate_reader(reader.take(compressed_length)),
+                super::stream::deflate_reader(reader.take(compressed_length), stop),
             ),
             #[cfg(feature = "jpeg-legacy")]
             CompressionMethod::ModernJPEG => {
@@ -921,13 +934,21 @@ impl Image {
                 // Pre-size and length-cap the buffered JPEG. `read_to_end`
                 // would grow without bound; `Take` + `with_capacity` keeps
                 // the allocation aligned with the limit we just enforced.
-                let mut jpeg_data = Vec::with_capacity(max_jpeg_bytes);
-                jpeg_reader
+                let mut jpeg_data = Vec::new();
+                jpeg_data
+                    .try_reserve_exact(max_jpeg_bytes)
+                    .map_err(|_| TiffError::LimitsExceeded)?;
+                CheckedReader::new(&mut jpeg_reader, stop)
                     .by_ref()
                     .take(max_jpeg_bytes as u64)
                     .read_to_end(&mut jpeg_data)?;
 
-                Box::new(Cursor::new(decode_jpeg(jpeg_data)?))
+                Box::new(Cursor::new(super::jpeg::decode(
+                    &jpeg_data,
+                    bits_per_sample,
+                    limits.intermediate_buffer_size,
+                    stop,
+                )?))
             }
             #[cfg(feature = "fax")]
             CompressionMethod::Fax3 => Box::new(super::stream::Group3Reader::new(
@@ -939,6 +960,7 @@ impl Image {
                     options: t4_options,
                 },
                 limits,
+                stop,
             )?),
             #[cfg(feature = "fax")]
             CompressionMethod::Huffman => Box::new(super::stream::Group3Reader::new(
@@ -948,6 +970,7 @@ impl Image {
                 fill_order,
                 super::stream::CcittScheme::ModifiedHuffman,
                 limits,
+                stop,
             )?),
             #[cfg(feature = "fax")]
             CompressionMethod::Unknown(32771) => Box::new(super::stream::Group3Reader::new(
@@ -957,6 +980,7 @@ impl Image {
                 fill_order,
                 super::stream::CcittScheme::ModifiedHuffmanWords,
                 limits,
+                stop,
             )?),
             #[cfg(feature = "fax")]
             CompressionMethod::Fax4 => Box::new(super::stream::Group4Reader::new(
@@ -971,6 +995,7 @@ impl Image {
                 compressed_length,
                 samples,
                 limits,
+                stop,
             )?),
 
             // LZMA: libtiff writes one xz stream per strip/tile (lzma_stream_encoder with Delta
@@ -980,10 +1005,13 @@ impl Image {
             method if method.to_u16() == 34925 => {
                 let mem_limit_kb =
                     u32::try_from(limits.intermediate_buffer_size / 1024).unwrap_or(u32::MAX);
-                Box::new(lzma_rust2::XzReader::new_mem_limit(
-                    reader.take(compressed_length),
-                    true,
-                    mem_limit_kb,
+                Box::new(CheckedReader::new(
+                    lzma_rust2::XzReader::new_mem_limit(
+                        reader.take(compressed_length),
+                        true,
+                        mem_limit_kb,
+                    ),
+                    stop,
                 ))
             }
             // ThunderScan: 4-bit samples only, as in libtiff's ThunderSetupDecode.
@@ -993,6 +1021,7 @@ impl Image {
                     compressed_length,
                     dimensions.0,
                     limits,
+                    stop,
                 )?)
             }
             method => {
@@ -1156,6 +1185,12 @@ impl Image {
 
         // Only this color type interprets the tag, which is defined with a default of (2, 2)
         if matches!(color, ColorType::YCbCr(_)) && self.chroma_subsampling != (1, 1) {
+            let (h, v) = self.chroma_subsampling;
+            if !matches!(h, 1 | 2 | 4) || !matches!(v, 1 | 2 | 4) {
+                return Err(TiffError::UnsupportedError(
+                    TiffUnsupportedError::ChromaSubsampling,
+                ));
+            }
             // The JPEG library does upsampling for us. For other compression methods,
             // the expand_chunk pipeline wraps the decompressor in a YCbCrUpsamplingReader
             // that converts the subsampled block layout to full-resolution pixel rows.
@@ -1235,6 +1270,7 @@ impl Image {
         compressed_bytes: u64,
         rows: u32,
         limit: usize,
+        stop: &dyn enough::Stop,
     ) -> TiffResult<Box<dyn Read>> {
         let unsupported = || {
             TiffError::UnsupportedError(TiffUnsupportedError::UnsupportedCompressionMethod(
@@ -1243,7 +1279,7 @@ impl Image {
         };
         #[cfg(not(feature = "jpeg-legacy"))]
         {
-            let _ = (reader, chunk_index, compressed_bytes, rows, limit);
+            let _ = (reader, chunk_index, compressed_bytes, rows, limit, stop);
             Err(unsupported())
         }
         #[cfg(feature = "jpeg-legacy")]
@@ -1255,25 +1291,21 @@ impl Image {
                     TiffUnsupportedError::UnsupportedPlanarConfig(Some(self.planar_config)),
                 ));
             }
-            let mut chunk = Vec::with_capacity(usize::try_from(compressed_bytes)?);
-            reader
-                .inner()
-                .take(compressed_bytes)
-                .read_to_end(&mut chunk)?;
+            let chunk = super::stream::read_chunk(reader.inner(), compressed_bytes, stop)?;
             let header = match self.ojpeg_header.get() {
                 Some(header) => header.clone(),
                 None => {
+                    let first_chunk;
                     let first = if chunk_index == 0 {
-                        chunk.clone()
+                        &chunk
                     } else {
                         let len = self.chunk_bytes.first().copied().unwrap_or(0);
                         if len > limit as u64 {
                             return Err(TiffError::LimitsExceeded);
                         }
-                        let mut first = Vec::new();
                         reader.goto_offset(self.chunk_offsets.first().copied().unwrap_or(0))?;
-                        reader.inner().take(len).read_to_end(&mut first)?;
-                        first
+                        first_chunk = super::stream::read_chunk(reader.inner(), len, stop)?;
+                        &first_chunk
                     };
                     let (chunk_width, chunk_length) = match self.chunk_type {
                         ChunkType::Strip => (self.width, self.chunk_dimensions()?.1),
@@ -1293,15 +1325,21 @@ impl Image {
                         reader.inner(),
                         tags,
                         &geometry,
-                        &first,
+                        first,
                         limit,
+                        stop,
                     )?);
                     let _ = self.ojpeg_header.set(header.clone());
                     header
                 }
             };
-            let stream = header.chunk_stream(chunk_index == 0, &chunk, rows)?;
-            Ok(Box::new(Cursor::new(decode_jpeg(stream)?)))
+            let stream = header.chunk_stream(chunk_index == 0, &chunk, rows, limit, stop)?;
+            Ok(Box::new(Cursor::new(super::jpeg::decode(
+                &stream,
+                self.bits_per_sample,
+                limit,
+                stop,
+            )?)))
         }
     }
 
@@ -1312,7 +1350,9 @@ impl Image {
         layout: &ReadoutLayout,
         chunk_index: u32,
         scratch: &mut Vec<u8>,
+        stop: &dyn enough::Stop,
     ) -> TiffResult<()> {
+        stop.check()?;
         let ValueReader {
             reader,
             bigtiff: _,
@@ -1495,7 +1535,7 @@ impl Image {
             ChunkType::Strip => data_dims.1,
             ChunkType::Tile => chunk_dims.1,
         };
-        let mut reader: Box<dyn Read> = if *compressed_bytes == 0 {
+        let mut raw: Box<dyn Read> = if *compressed_bytes == 0 {
             let len = chunk_row_bytes
                 .checked_mul(stored_rows as usize)
                 .ok_or(TiffError::LimitsExceeded)?;
@@ -1508,11 +1548,8 @@ impl Image {
             #[cfg(feature = "lerc")]
             {
                 // `compressed_bytes` was bounded by `intermediate_buffer_size` above.
-                let mut compressed = Vec::with_capacity(usize::try_from(*compressed_bytes)?);
-                reader
-                    .inner()
-                    .take(*compressed_bytes)
-                    .read_to_end(&mut compressed)?;
+                let compressed =
+                    super::stream::read_chunk(reader.inner(), *compressed_bytes, stop)?;
                 let alpha_last = self.planar_config == PlanarConfiguration::Chunky
                     && self.extra_samples.last() == Some(&ExtraSamples::UnassociatedAlpha);
                 let chunk = super::lerc_decode::LercChunk {
@@ -1527,22 +1564,25 @@ impl Image {
                 };
                 // LERC decodes to samples in memory.
                 decompressed_byte_order = ByteOrder::native();
-                Box::new(Cursor::new(super::lerc_decode::decode(compressed, &chunk)?))
+                Box::new(Cursor::new(super::lerc_decode::decode(
+                    compressed, &chunk, stop,
+                )?))
             }
         } else if compression_method.to_u16() == 34661 {
             // `compressed_bytes` was bounded by `intermediate_buffer_size` above.
-            let mut compressed = Vec::with_capacity(usize::try_from(*compressed_bytes)?);
-            reader
-                .inner()
-                .take(*compressed_bytes)
-                .read_to_end(&mut compressed)?;
+            let mut compressed =
+                super::stream::read_chunk(reader.inner(), *compressed_bytes, stop)?;
             // libtiff reverses the bits of a JBIG strip when FillOrder is 1 (MSB to LSB): the
             // codec opts out of libtiff's own reversal, then reverses when the fill order
             // matches the handle's default. Its files are written the same way.
             if self.fill_order == 1 {
-                compressed.iter_mut().for_each(|b| *b = b.reverse_bits());
+                for block in compressed.chunks_mut(16384) {
+                    stop.check()?;
+                    block.iter_mut().for_each(|b| *b = b.reverse_bits());
+                }
             }
-            let mut decoded = super::jbig::decode(&compressed, limits.intermediate_buffer_size)?;
+            let mut decoded =
+                super::jbig::decode(&compressed, limits.intermediate_buffer_size, stop)?;
             // libtiff copies the decoded bitmap into the strip: an error when it is larger, the
             // rest zero when it is smaller.
             let expected = chunk_row_bytes
@@ -1565,16 +1605,13 @@ impl Image {
                 ));
             }
             // `compressed_bytes` was bounded by `intermediate_buffer_size` above.
-            let mut compressed = Vec::with_capacity(usize::try_from(*compressed_bytes)?);
-            reader
-                .inner()
-                .take(*compressed_bytes)
-                .read_to_end(&mut compressed)?;
+            let compressed = super::stream::read_chunk(reader.inner(), *compressed_bytes, stop)?;
             Box::new(Cursor::new(super::next::decode(
                 &compressed,
                 chunk_dims.0 as usize,
                 chunk_row_bytes,
                 stored_rows as usize,
+                stop,
             )?))
         } else if compression_method.to_u16() == 32909 {
             #[cfg(not(feature = "deflate"))]
@@ -1584,11 +1621,8 @@ impl Image {
             #[cfg(feature = "deflate")]
             {
                 // `compressed_bytes` was bounded by `intermediate_buffer_size` above.
-                let mut compressed = Vec::with_capacity(usize::try_from(*compressed_bytes)?);
-                reader
-                    .inner()
-                    .take(*compressed_bytes)
-                    .read_to_end(&mut compressed)?;
+                let compressed =
+                    super::stream::read_chunk(reader.inner(), *compressed_bytes, stop)?;
                 let chunk = super::pixarlog::PixarLogChunk {
                     byte_order: reader.byte_order,
                     stride: usize::from(layout.tiff_samples),
@@ -1603,6 +1637,7 @@ impl Image {
                     &compressed,
                     &chunk,
                     limits.intermediate_buffer_size,
+                    stop,
                 )?))
             }
         } else if compression_method == CompressionMethod::JPEG {
@@ -1612,6 +1647,7 @@ impl Image {
                 *compressed_bytes,
                 stored_rows,
                 limits.intermediate_buffer_size,
+                stop,
             )?
         } else {
             Self::create_reader(
@@ -1625,31 +1661,40 @@ impl Image {
                 self.t4_options,
                 self.bits_per_sample,
                 limits,
+                #[cfg(all(not(feature = "zstd"), feature = "zstd-safe-rust"))]
+                if matches!(color_type, ColorType::YCbCr(_)) && self.chroma_subsampling != (1, 1) {
+                    let (h, v) = self.chroma_subsampling;
+                    let across = chunk_dims.0.div_ceil(u32::from(h)) as usize;
+                    let down = stored_rows.div_ceil(u32::from(v)) as usize;
+                    across
+                        .saturating_mul(down)
+                        .saturating_mul(usize::from(h) * usize::from(v) + 2)
+                } else {
+                    chunk_row_bytes.saturating_mul(stored_rows as usize)
+                },
+                stop,
             )?
         };
 
         // For non-JPEG YCbCr with chroma subsampling, wrap the decompressor in an
         // upsampling reader that converts the subsampled block layout to full-resolution
         // pixel rows. JPEG handles upsampling internally.
-        if matches!(color_type, ColorType::YCbCr(_))
+        let mut upsampled;
+        let reader: &mut dyn Read = if matches!(color_type, ColorType::YCbCr(_))
             && self.chroma_subsampling != (1, 1)
             && !matches!(
                 compression_method,
                 CompressionMethod::ModernJPEG | CompressionMethod::JPEG
-            )
-        {
-            // Blocks cover the chunk as stored: border tiles keep their full width and length,
-            // and a strip holds only its own rows.
-            let stored_rows = match self.chunk_type {
-                ChunkType::Strip => data_dims.1,
-                ChunkType::Tile => chunk_dims.1,
-            };
-            reader = Box::new(super::stream::YCbCrUpsamplingReader::new(
-                reader,
+            ) {
+            upsampled = super::stream::YCbCrUpsamplingReader::new(
+                &mut raw,
                 (chunk_dims.0, stored_rows),
                 self.chroma_subsampling,
-            ));
-        }
+            );
+            &mut upsampled
+        } else {
+            &mut *raw
+        };
 
         // Extended bit depths (9-15, 17-31): packed N-bit samples must be unpacked to
         // standard-width output samples before endianness fix and predictor.
@@ -1674,6 +1719,7 @@ impl Image {
             let mut packed = vec![0u8; chunk_row_bytes];
 
             for row in buf.chunks_mut(layout.row_stride).take(data_dims.1 as usize) {
+                stop.check()?;
                 reader.read_exact(&mut packed)?;
 
                 let out_row = &mut row[..data_row_bytes];
@@ -1717,9 +1763,13 @@ impl Image {
         } else if is_output_chunk_rows && is_all_bits {
             // Here we can read directly into the output buffer itself.
             let tile = &mut buf[..chunk_row_bytes * data_dims.1 as usize];
-            reader.read_exact(tile)?;
+            for block in tile.chunks_mut(128 * 1024) {
+                stop.check()?;
+                reader.read_exact(block)?;
+            }
 
             for row in tile.chunks_mut(chunk_row_bytes) {
+                stop.check()?;
                 super::fix_endianness_and_predict(
                     row,
                     color_type.bit_depth(),
@@ -1751,6 +1801,7 @@ impl Image {
             // this case is handled specially when needed.
             let mut encoded = vec![0u8; chunk_row_bytes];
             for row in buf.chunks_mut(layout.row_stride).take(data_dims.1 as usize) {
+                stop.check()?;
                 reader.read_exact(&mut encoded)?;
 
                 let row = &mut row[..data_row_bytes];
@@ -1781,6 +1832,7 @@ impl Image {
         } else if is_all_bits {
             // We read row-by-row but each row fits in its output buffer.
             for row in buf.chunks_mut(layout.row_stride).take(data_dims.1 as usize) {
+                stop.check()?;
                 let row = &mut row[..data_row_bytes];
                 let used = data_row_bytes.min(chunk_row_bytes);
 
@@ -1791,7 +1843,7 @@ impl Image {
                 // Skip horizontal padding
                 if chunk_row_bytes > data_row_bytes {
                     let len = u64::try_from(chunk_row_bytes - data_row_bytes)?;
-                    io::copy(&mut reader.by_ref().take(len), &mut io::sink())?;
+                    io::copy(&mut reader.take(len), &mut io::sink())?;
                 }
 
                 super::fix_endianness_and_predict(
@@ -1845,6 +1897,7 @@ impl Image {
             let photo_range = photometric_bit_end / 8..bits_per_pixel / 8;
             let mut encoded = vec![0u8; chunk_row_bytes];
             for row in buf.chunks_mut(layout.row_stride).take(data_dims.1 as usize) {
+                stop.check()?;
                 // Clip to the chunk's data width: border chunks are stored at the full chunk
                 // width, and writing their horizontal padding would spill into the following
                 // output row (and predict/invert would run past the chunk's own columns).
@@ -1883,6 +1936,12 @@ impl Image {
             }
         }
 
+        #[cfg(all(not(feature = "zstd"), feature = "zstd-safe-rust"))]
+        if compression_method == CompressionMethod::ZSTD && *compressed_bytes != 0 {
+            // Border tiles can leave padding rows. Read through the bounded
+            // frame to verify the checksum, which zenzstd checks at EOF.
+            io::copy(&mut raw, &mut io::sink())?;
+        }
         Ok(())
     }
 
@@ -1899,26 +1958,6 @@ impl Image {
                 dst.copy_from_slice(&src[..photo_range.start as usize]);
             });
     }
-}
-
-/// Decodes a JPEG stream without color conversion: samples come out in the stream's own color
-/// space, upsampled to full resolution.
-#[cfg(feature = "jpeg-legacy")]
-fn decode_jpeg(jpeg_data: Vec<u8>) -> TiffResult<Vec<u8>> {
-    use zune_jpeg::zune_core;
-    let mut decoder = zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(jpeg_data));
-    let mut options: zune_core::options::DecoderOptions = Default::default();
-
-    // Disable color conversion by setting the output colorspace to the input
-    // colorspace.
-    decoder.decode_headers()?;
-    if let Some(colorspace) = decoder.input_colorspace() {
-        options = options.jpeg_set_out_colorspace(colorspace);
-    }
-
-    decoder.set_options(options);
-
-    Ok(decoder.decode()?)
 }
 
 /// Unpack N-bit packed samples (MSB-first) into standard-width output samples in native byte

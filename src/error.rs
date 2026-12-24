@@ -30,12 +30,15 @@ quick_error! {
         /// An I/O Error occurred while decoding the image.
         IoError(err: io::Error) {
             display("{err}")
-            from()
             source(err)
         }
         /// The Limits of the Decoder is exceeded.
         LimitsExceeded {
             display("decoder limits exceeded")
+        }
+        Stopped(reason: enough::StopReason) {
+            display("stopped: {reason}")
+            from()
         }
         /// An integer conversion to or from a platform size failed.
         IntSizeError {
@@ -47,6 +50,22 @@ quick_error! {
             from()
             source(err)
         }
+    }
+}
+
+// Interrupted is retried by read_exact/write_all. Use a typed payload
+// so a one-shot stop cannot be consumed or mistaken for damaged input.
+pub(crate) fn stopped_io(reason: enough::StopReason) -> io::Error {
+    io::Error::other(TiffError::Stopped(reason))
+}
+
+impl From<io::Error> for TiffError {
+    fn from(error: io::Error) -> Self {
+        if let Some(Self::Stopped(reason)) = error.get_ref().and_then(|e| e.downcast_ref::<Self>())
+        {
+            return Self::Stopped(*reason);
+        }
+        Self::IoError(error)
     }
 }
 
@@ -247,9 +266,16 @@ impl From<weezl::LzwError> for TiffError {
 }
 
 #[cfg(feature = "jpeg-legacy")]
-impl From<zune_jpeg::errors::DecodeErrors> for TiffError {
-    fn from(err: zune_jpeg::errors::DecodeErrors) -> Self {
-        TiffError::FormatError(TiffFormatError::CompressedDataCorrupt(err.to_string()))
+impl From<zenjpeg::decoder::Error> for TiffError {
+    fn from(err: zenjpeg::decoder::Error) -> Self {
+        use zenjpeg::decoder::ErrorKind;
+        match err.kind() {
+            ErrorKind::Cancelled(reason) => Self::Stopped(*reason),
+            ErrorKind::ResourceLimitExceeded { .. }
+            | ErrorKind::ImageTooLarge { .. }
+            | ErrorKind::AllocationFailed { .. } => Self::LimitsExceeded,
+            _ => Self::FormatError(TiffFormatError::CompressedDataCorrupt(err.to_string())),
+        }
     }
 }
 

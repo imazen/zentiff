@@ -634,7 +634,12 @@ fn nearest_compression(target: i32, fastest: bool) -> Compression {
 /// against the same default TIFF baseline.
 fn relative_size(config: &TiffEncodeConfig, image: &ImageCharacteristics) -> f32 {
     let layout = image.pixel_format().layout();
-    let row_bytes = f64::from(image.width().max(1)) * layout.bytes_per_pixel() as f64;
+    let input_row = u64::from(image.width().max(1)) * layout.bytes_per_pixel() as u64;
+    let row_bytes = (f64::from(image.width().max(1))
+        * layout.channels() as f64
+        * f64::from(layout.effective_bits())
+        / 8.0)
+        .ceil();
     let height = f64::from(image.height().max(1));
     let flat = matches!(
         image.content_class(),
@@ -654,11 +659,8 @@ fn relative_size(config: &TiffEncodeConfig, image: &ImageCharacteristics) -> f32
             Compression::Deflate if predicted => 0.65,
             Compression::Deflate => 0.85,
         };
-        let rows_per_strip = if config.compression == Compression::PackBits {
-            1.0
-        } else {
-            (1_000_000.0 / row_bytes).ceil()
-        };
+        let rows_per_strip =
+            f64::from(crate::encode::strip_rows(config, input_row, image.height()));
         let (directory, strip_entry) = if config.big_tiff {
             (320.0, 16.0)
         } else {

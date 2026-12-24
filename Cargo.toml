@@ -36,12 +36,10 @@ quick-error = "2.0.1"
 
 zenflate = { version = "0.6.1", default-features = false, features = ["std", "compress", "simd"], optional = true }
 weezl = { version = "0.2.1", optional = true }
-zenzstd = { version = "0.2.4", optional = true }
-zrip-decode = { version = "0.8.11", features = ["paranoid"], optional = true }
-zune-jpeg = { version = "0.5.15", optional = true }
-lzma-rust2 = { version = "0.24.0", default-features = false, features = ["std", "xz"], optional = true }
-lerc-rs = { version = "0.7.0", default-features = false, features = ["std"], optional = true }
-zenwebp = { version = "0.5.0", default-features = false, features = ["std"], optional = true }
+zenzstd = { version = "0.2.5", optional = true }
+lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz"], optional = true }
+lerc-rs = { version = "0.8.0", default-features = false, features = ["std"], optional = true }
+zenwebp = { version = "0.5.2", default-features = false, features = ["std"], optional = true }
 
 thiserror = { version = "2.0.21", default-features = false }
 whereat = { version = "0.1.5", default-features = false }
@@ -78,17 +76,17 @@ zencodec-io = "0.1.0"
 default = ["std", "deflate", "lzw"]
 all-codecs = ["deflate", "fax", "jpeg", "jpeg-legacy", "lzw", "webp", "zstd", "zenjpeg", "lzma", "lerc"]
 std = ["deflate", "fax", "jpeg", "lzw", "enough/std", "whereat/std"]
-deflate = ["dep:zenflate"]
+deflate = ["dep:zenflate", "dep:how-far"]
 fax = []
 jpeg = ["dep:zenjpeg", "zenjpeg/extended-jpeg", "dep:how-far", "dep:imgref"]
 zenjpeg = ["std"]
-jpeg-legacy = ["dep:zune-jpeg"]
+jpeg-legacy = ["jpeg"]
 lzw = ["dep:weezl"]
 lzma = ["dep:lzma-rust2"]
 lerc = ["dep:lerc-rs"]
-webp = ["dep:zenwebp"]
+webp = ["dep:zenwebp", "dep:how-far"]
 zstd = ["dep:zenzstd"]
-zstd-safe-rust = ["dep:zrip-decode"]
+zstd-safe-rust = ["dep:zenzstd"]
 # `zencodec/std` is requested unconditionally here (not tied to zentiff's own
 # `std` feature) because zentiff always links `std` (see `extern crate std;` in
 # lib.rs) and `TiffError::Io` always holds a real `std::io::Error` — this just

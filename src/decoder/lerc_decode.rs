@@ -66,10 +66,7 @@ fn expected_type(format: SampleFormat, bits: u8) -> Option<DataType> {
 }
 
 /// Reads a whole decompression stream, failing once it exceeds `limit` bytes.
-#[cfg(any(
-    feature = "deflate",
-    all(feature = "zstd-safe-rust", not(feature = "zstd"))
-))]
+#[cfg(feature = "deflate")]
 fn read_bounded(stream: impl std::io::Read, limit: usize) -> TiffResult<Vec<u8>> {
     use std::io::Read;
     let mut out = Vec::new();
@@ -85,18 +82,19 @@ fn read_bounded(stream: impl std::io::Read, limit: usize) -> TiffResult<Vec<u8>>
     not(any(feature = "deflate", feature = "zstd", feature = "zstd-safe-rust")),
     allow(unused_variables)
 )]
-fn unwrap_blob(compressed: Vec<u8>, method: u32, limit: usize) -> TiffResult<Vec<u8>> {
+fn unwrap_blob(
+    compressed: Vec<u8>,
+    method: u32,
+    limit: usize,
+    stop: &dyn enough::Stop,
+) -> TiffResult<Vec<u8>> {
+    stop.check()?;
     match method {
         0 => Ok(compressed),
         #[cfg(feature = "deflate")]
-        1 => read_bounded(super::stream::deflate_reader(&compressed[..]), limit),
-        #[cfg(feature = "zstd")]
-        2 => super::stream::decode_zstd(&compressed, limit),
-        #[cfg(all(feature = "zstd-safe-rust", not(feature = "zstd")))]
-        2 => read_bounded(
-            zrip_decode::streaming::FrameDecoder::new(&compressed[..]),
-            limit,
-        ),
+        1 => read_bounded(super::stream::deflate_reader(&compressed[..], stop), limit),
+        #[cfg(any(feature = "zstd", feature = "zstd-safe-rust"))]
+        2 => super::stream::decode_zstd(&compressed, limit, stop),
         _ => Err(TiffError::UnsupportedError(
             TiffUnsupportedError::UnsupportedCompressionMethod(
                 crate::tiff::tags::CompressionMethod::Unknown(34887),
@@ -105,9 +103,16 @@ fn unwrap_blob(compressed: Vec<u8>, method: u32, limit: usize) -> TiffResult<Vec
     }
 }
 
-fn decode_values<T: NeBytes>(blob: &[u8], count: usize) -> TiffResult<(Vec<T>, Vec<BitMask>)> {
+fn decode_values<T: NeBytes>(
+    blob: &[u8],
+    count: usize,
+    stop: &dyn enough::Stop,
+) -> TiffResult<(Vec<T>, Vec<BitMask>)> {
     let mut values = vec![T::default(); count];
-    let result = ::lerc::decode_into(blob, &mut values).map_err(|e| corrupt(&e.to_string()))?;
+    stop.check()?;
+    let decoded = ::lerc::decode_into(blob, &mut values);
+    stop.check()?;
+    let result = decoded.map_err(|e| corrupt(&e.to_string()))?;
     Ok((values, result.valid_masks))
 }
 
@@ -119,9 +124,14 @@ fn valid(masks: &[BitMask], band: usize, pixel: usize) -> bool {
 }
 
 /// Decode one chunk into native-endian samples, `width * height * samples` of them.
-pub(crate) fn decode(compressed: Vec<u8>, chunk: &LercChunk<'_>) -> TiffResult<Vec<u8>> {
+pub(crate) fn decode(
+    compressed: Vec<u8>,
+    chunk: &LercChunk<'_>,
+    stop: &dyn enough::Stop,
+) -> TiffResult<Vec<u8>> {
     let method = chunk.params.get(1).copied().unwrap_or(0);
-    let blob = unwrap_blob(compressed, method, chunk.limit)?;
+    let blob = unwrap_blob(compressed, method, chunk.limit, stop)?;
+    stop.check()?;
     let info = ::lerc::decode_info(&blob).map_err(|e| corrupt(&e.to_string()))?;
     let data_type = expected_type(chunk.sample_format, chunk.bits_per_sample).ok_or(
         TiffError::UnsupportedError(TiffUnsupportedError::UnsupportedCompressionMethod(
@@ -151,21 +161,30 @@ pub(crate) fn decode(compressed: Vec<u8>, chunk: &LercChunk<'_>) -> TiffResult<V
     macro_rules! typed {
         ($t:ty, $nan:expr) => {{
             if bands == 1 && depth == samples {
-                let (mut v, masks) = decode_values::<$t>(&blob, pixels * depth)?;
+                let (mut v, masks) = decode_values::<$t>(&blob, pixels * depth, stop)?;
                 if let Some(nan) = $nan {
                     for p in 0..pixels {
+                        if p % 8192 == 0 {
+                            stop.check()?;
+                        }
                         if !valid(&masks, 0, p) {
                             v[p * depth..(p + 1) * depth].fill(nan);
                         }
                     }
                 }
-                <$t>::extend(&v, &mut out);
+                for values in v.chunks(8192) {
+                    stop.check()?;
+                    <$t>::extend(values, &mut out);
+                }
             } else if bands == samples && depth == 1 && samples > 1 && $nan.is_some() {
                 // One band per sample: interleave, NaN where that band's mask is invalid.
-                let (v, masks) = decode_values::<$t>(&blob, pixels * bands)?;
+                let (v, masks) = decode_values::<$t>(&blob, pixels * bands, stop)?;
                 let mut interleaved = vec![<$t>::default(); pixels * bands];
                 for b in 0..bands {
                     for p in 0..pixels {
+                        if p % 8192 == 0 {
+                            stop.check()?;
+                        }
                         let x = v[b * pixels + p];
                         interleaved[p * bands + b] = if valid(&masks, b, p) {
                             x
@@ -174,7 +193,10 @@ pub(crate) fn decode(compressed: Vec<u8>, chunk: &LercChunk<'_>) -> TiffResult<V
                         };
                     }
                 }
-                <$t>::extend(&interleaved, &mut out);
+                for values in interleaved.chunks(8192) {
+                    stop.check()?;
+                    <$t>::extend(values, &mut out);
+                }
             } else {
                 return Err(corrupt("band or depth layout does not match the image"));
             }
@@ -184,8 +206,11 @@ pub(crate) fn decode(compressed: Vec<u8>, chunk: &LercChunk<'_>) -> TiffResult<V
     match data_type {
         DataType::Byte if chunk.alpha_last && bands == 1 && depth + 1 == samples => {
             // Alpha carried as the LERC mask.
-            let (v, masks) = decode_values::<u8>(&blob, pixels * depth)?;
+            let (v, masks) = decode_values::<u8>(&blob, pixels * depth, stop)?;
             for p in 0..pixels {
+                if p % 8192 == 0 {
+                    stop.check()?;
+                }
                 out.extend_from_slice(&v[p * depth..(p + 1) * depth]);
                 out.push(if valid(&masks, 0, p) { 255 } else { 0 });
             }

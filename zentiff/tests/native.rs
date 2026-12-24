@@ -246,14 +246,16 @@ fn short_codes_are_right_aligned_or_refused() {
             expected,
             "{bits} bits"
         );
-        assert!(
-            encode(
-                &output.pixels.as_view(),
-                &TiffEncodeConfig::new(),
-                &Unstoppable
-            )
-            .is_err()
-        );
+        let config = if cfg!(feature = "lzw") {
+            TiffEncodeConfig::new()
+        } else {
+            uncompressed()
+        };
+        let file = encode(&output.pixels.as_view(), &config, &Unstoppable).unwrap();
+        let again = decode(&file, &native(), &Unstoppable).unwrap();
+        assert_eq!(again.info.bit_depth, bits);
+        assert_eq!(again.pixels.format().layout(), layout);
+        assert_eq!(again.pixels.as_view().row(0), expected);
         let signed = fixture(bits, 2, 1, 3, &packed);
         assert!(matches!(
             decode(&signed, &native(), &Unstoppable)
@@ -365,23 +367,43 @@ fn planar_subbyte_padding_is_per_plane() {
 fn cancellation_during_interleave_propagates_the_reason() {
     use enough::{Stop, StopReason};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    struct Cancel(AtomicUsize);
+    struct Cancel(AtomicUsize, usize);
     impl Stop for Cancel {
         fn check(&self) -> Result<(), StopReason> {
             match self.0.fetch_add(1, Ordering::Relaxed) {
-                2 => Err(StopReason::TimedOut),
+                n if n == self.1 => Err(StopReason::TimedOut),
                 _ => Ok(()),
             }
         }
     }
     let data = fixture(64, 1, 3, 8193, &vec![0; 3 * 8193 * 8]);
-    let stop = Cancel(AtomicUsize::new(0));
+    let stop = Cancel(AtomicUsize::new(0), 2);
     let err = decode(&data, &native(), &stop).unwrap_err();
     assert!(matches!(
         err.error(),
         TiffError::Stopped(StopReason::TimedOut)
     ));
     assert_eq!(stop.0.load(Ordering::Relaxed), 3);
+    // The 8193rd pixel adds one more checkpoint while weaving planes.
+    let poll_count = |file: &[u8]| {
+        let stop = Cancel(AtomicUsize::new(0), usize::MAX);
+        decode(file, &native(), &stop).unwrap();
+        stop.0.load(Ordering::Relaxed)
+    };
+    let count = poll_count(&data);
+    assert_eq!(
+        count,
+        1 + poll_count(&fixture(64, 1, 3, 8192, &vec![0; 3 * 8192 * 8]))
+    );
+    for at in 0..count {
+        let stop = Cancel(AtomicUsize::new(0), at);
+        let err = decode(&data, &native(), &stop).unwrap_err();
+        assert!(matches!(
+            err.error(),
+            TiffError::Stopped(StopReason::TimedOut)
+        ));
+        assert_eq!(stop.0.load(Ordering::Relaxed), at + 1);
+    }
 }
 
 #[cfg(feature = "zencodec")]
@@ -657,4 +679,330 @@ fn pages_use_current_orientation_and_opaque_samples() {
             .unwrap();
     }
     assert!(encode_pages([Ok(page(Rotate90, FlipH))], &uncompressed(), &Unstoppable).is_err());
+
+    // A page's packed width must not leak into the next directory.
+    let layout = SampleLayout::new(SampleType::U16, ChannelOrder::Gray)
+        .try_with_packing(BitPacking::lsb(12).unwrap())
+        .unwrap();
+    let format = PixelFormat::new(layout, ColorSpace::GRAY_SRGB).unwrap();
+    let samples = [0x123u16, 4095];
+    let pixels = PixelBuf::from_bytes(bytemuck::cast_slice(&samples).to_vec(), 2, 1, format)
+        .unwrap()
+        .with_orientation(Rotate90);
+    let first = ImageOutput::packed(
+        pixels,
+        Vec::new(),
+        ImageInterpretation::packed(geometry, Rotate90),
+    )
+    .unwrap();
+    let data = encode_pages(
+        [Ok(first), Ok(page(Identity, Identity))],
+        &uncompressed(),
+        &Unstoppable,
+    )
+    .unwrap();
+    let first = decode(&data, &native(), &Unstoppable).unwrap();
+    assert_eq!(first.pixels.format().layout(), layout);
+    assert_eq!(
+        first.pixels.as_view().row(0),
+        bytemuck::cast_slice::<_, u8>(&samples)
+    );
+    assert_eq!(first.info.orientation, Some(6));
+    let second = zentiff::decode_region(
+        SliceReadAt::new(&data),
+        1,
+        geometry.region,
+        &native(),
+        &Unstoppable,
+    )
+    .unwrap();
+    second
+        .with_pixels(|view| {
+            assert_eq!(view.format().layout(), SampleLayout::RGBA8);
+            assert_eq!(view.orientation(), Identity);
+            assert_eq!(view.row(0), [12, 34, 56, 255, 78, 90, 123, 255]);
+        })
+        .unwrap();
+}
+
+#[test]
+fn narrow_range_must_not_be_relabeled_full() {
+    for spec in [
+        PixelFormat::GRAY8_SRGB,
+        PixelFormat::RGB8_SRGB,
+        PixelFormat::GRAY16_SRGB,
+        PixelFormat::RGB16_SRGB,
+    ] {
+        let format = spec.with_range(zenpixels::SignalRange::Narrow).unwrap();
+        let mut codes = Vec::new();
+        for level in [16u8, 235] {
+            for _ in 0..format.layout().channels() {
+                if format.layout().sample() == SampleType::U8 {
+                    codes.push(level);
+                } else {
+                    codes.extend((u16::from(level) << 8).to_ne_bytes());
+                }
+            }
+        }
+        let pixels = PixelBuf::from_bytes(codes, 2, 1, format).unwrap();
+        let result = encode(&pixels.as_view(), &uncompressed(), &Unstoppable);
+        assert!(matches!(
+            result.unwrap_err().error(),
+            TiffError::UnsupportedFeature(_)
+        ));
+        #[cfg(feature = "zencodec")]
+        {
+            use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
+            let codec = zentiff::codec::TiffEncoderCodecConfig::from_config(uncompressed());
+            assert!(
+                codec
+                    .job()
+                    .encoder()
+                    .unwrap()
+                    .encode(pixels.as_view())
+                    .is_err()
+            );
+        }
+    }
+}
+
+#[cfg(feature = "zencodec")]
+#[test]
+fn encoder_bounds_memory_and_exact_output_extent() {
+    use zencodec::errors::{LimitKind, ResourceError};
+    use zencodec::{CodecErrorExt as _, ErrorCategory};
+    use zencodec::{
+        ResourceLimits,
+        encode::{EncodeJob, Encoder, EncoderConfig},
+    };
+    let pixels =
+        PixelBuf::from_bytes(vec![23; 512 * 512], 512, 512, PixelFormat::GRAY8_SRGB).unwrap();
+    for big in [false, true] {
+        let config = uncompressed().with_big_tiff(big);
+        let codec = zentiff::codec::TiffEncoderCodecConfig::from_config(config.clone());
+        let encode_limited = |limits| {
+            codec
+                .clone()
+                .job()
+                .with_limits(limits)
+                .encoder()
+                .unwrap()
+                .encode(pixels.as_view())
+        };
+        let file = encode(&pixels.as_view(), &config, &Unstoppable).unwrap();
+        let limit = file.len() as u64;
+        assert_eq!(
+            encode_limited(ResourceLimits::none().with_max_output(limit))
+                .unwrap()
+                .data(),
+            file
+        );
+        for (limits, kind) in [
+            (
+                ResourceLimits::none().with_max_output(limit - 1),
+                LimitKind::OutputSize,
+            ),
+            (
+                ResourceLimits::none().with_max_output(0),
+                LimitKind::OutputSize,
+            ),
+            (
+                ResourceLimits::none().with_max_memory(512 * 512 + 1),
+                LimitKind::Memory,
+            ),
+            (
+                ResourceLimits::none().with_max_memory(800_000),
+                LimitKind::Memory,
+            ),
+        ] {
+            assert_eq!(
+                encode_limited(limits).unwrap_err().error_category(),
+                Some(ErrorCategory::Resource(ResourceError::Limits(kind)))
+            );
+        }
+    }
+}
+
+#[test]
+fn large_strip_work_is_interruptible() {
+    use enough::{Stop, StopReason};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct ThirdPoll(AtomicUsize);
+    impl Stop for ThirdPoll {
+        fn check(&self) -> Result<(), StopReason> {
+            if self.0.fetch_add(1, Ordering::Relaxed) == 2 {
+                Err(StopReason::TimedOut)
+            } else {
+                Ok(())
+            }
+        }
+    }
+    let pixels =
+        PixelBuf::from_bytes(vec![1; 2048 * 1024], 2048, 1024, PixelFormat::GRAY8_SRGB).unwrap();
+    let data = encode(&pixels.as_view(), &uncompressed(), &Unstoppable).unwrap();
+    let stop = || ThirdPoll(AtomicUsize::new(0));
+    let stopped = |e: &TiffError| matches!(e, TiffError::Stopped(StopReason::TimedOut));
+    assert!(encode(&pixels.as_view(), &uncompressed(), &stop()).is_err_and(|e| stopped(e.error())));
+    assert!(decode(&data, &native(), &stop()).is_err_and(|e| stopped(e.error())));
+}
+
+#[test]
+fn cropped_packed_strips_keep_codes_and_canonicalize_opaque_alpha() {
+    let layout = SampleLayout::new(SampleType::U16, ChannelOrder::Rgba)
+        .try_with_packing(BitPacking::lsb(12).unwrap())
+        .unwrap();
+    let format = PixelFormat::new(layout, ColorSpace::SRGB.with_alpha(AlphaMode::Opaque)).unwrap();
+    let mut raw = Vec::new();
+    for i in 0..259 * 177 {
+        for v in [i as u16 & 4095, 0x0abc, 0x123, 0] {
+            raw.extend(v.to_ne_bytes());
+        }
+    }
+    let pixels = PixelBuf::from_bytes(raw, 259, 177, format).unwrap();
+    let view = pixels
+        .crop_view(zenpixels::PixelRect {
+            x: 1,
+            y: 0,
+            width: 257,
+            height: 177,
+        })
+        .unwrap();
+    for compression in [
+        Compression::Uncompressed,
+        Compression::PackBits,
+        Compression::Lzw,
+    ] {
+        if compression == Compression::Lzw && !cfg!(feature = "lzw") {
+            continue;
+        }
+        let data = encode(
+            &view,
+            &uncompressed().with_compression(compression),
+            &Unstoppable,
+        )
+        .unwrap();
+        let mut decoder = crate::tiff::decoder::Decoder::open(Cursor::new(&data)).unwrap();
+        decoder.next_image().unwrap();
+        assert!(decoder.strip_count().unwrap() > 1);
+        let out = decode(&data, &native(), &Unstoppable).unwrap();
+        assert_eq!(out.pixels.format().layout(), layout);
+        assert_eq!(out.pixels.format().alpha(), AlphaMode::Straight);
+        for (y, row) in out.pixels.as_view().rows().enumerate() {
+            for (x, pixel) in row.as_chunks::<8>().0.iter().enumerate() {
+                let expected = [((259 * y + x + 1) as u16) & 4095, 0xabc, 0x123, 4095];
+                assert_eq!(pixel, bytemuck::cast_slice::<_, u8>(&expected));
+            }
+        }
+    }
+}
+
+#[test]
+fn native_packed_samples_roundtrip_at_declared_depth() {
+    use crate::tiff::{decoder::Decoder, tags::Tag};
+    for bits in (1u8..32).filter(|b| !matches!(b, 8 | 16)) {
+        let sample = match bits {
+            1..=7 => SampleType::U8,
+            9..=15 => SampleType::U16,
+            _ => SampleType::U32,
+        };
+        for (order, color) in [
+            (ChannelOrder::Gray, ColorSpace::GRAY_SRGB),
+            (
+                ChannelOrder::GrayAlpha,
+                ColorSpace::GRAY_SRGB.with_alpha(AlphaMode::Straight),
+            ),
+            (
+                ChannelOrder::Rgba,
+                ColorSpace::SRGB.with_alpha(AlphaMode::Straight),
+            ),
+            (ChannelOrder::Rgb, ColorSpace::SRGB),
+            (
+                ChannelOrder::Cmyk,
+                ColorSpace::cmyk(false, AlphaMode::None, None),
+            ),
+            (
+                ChannelOrder::Cmyka,
+                ColorSpace::cmyk(false, AlphaMode::Premultiplied, None),
+            ),
+        ] {
+            let layout = SampleLayout::new(sample, order)
+                .try_with_packing(BitPacking::lsb(bits).unwrap())
+                .unwrap();
+            let format = PixelFormat::new(layout, color).unwrap();
+            let mut raw = Vec::new();
+            let mut expected = Vec::new();
+            let mask = (1u32 << bits) - 1;
+            for y in 0..3 {
+                let mut row = vec![0; (5 * order.channels() * bits as usize).div_ceil(8)];
+                for i in 0..5 * order.channels() {
+                    let code = [mask, 1, mask - 1, 0, 0x1234_5678 & mask][(i + y) % 5];
+                    match sample {
+                        SampleType::U8 => raw.push(code as u8),
+                        SampleType::U16 => raw.extend((code as u16).to_ne_bytes()),
+                        _ => raw.extend(code.to_ne_bytes()),
+                    }
+                    if bits == 24 && cfg!(target_endian = "little") {
+                        row[3 * i..3 * i + 3].copy_from_slice(&code.to_le_bytes()[..3]);
+                    } else {
+                        for j in 0..bits {
+                            let k = i * bits as usize + usize::from(j);
+                            row[k / 8] |= (((code >> (bits - 1 - j)) & 1) as u8) << (7 - k % 8);
+                        }
+                    }
+                }
+                expected.extend(row);
+            }
+            let pixels = PixelBuf::from_bytes(raw.clone(), 5, 3, format).unwrap();
+            let mut methods = vec![Compression::Uncompressed, Compression::PackBits];
+            if cfg!(feature = "lzw") {
+                methods.push(Compression::Lzw);
+            }
+            if cfg!(feature = "deflate") {
+                methods.push(Compression::Deflate);
+            }
+            for compression in methods {
+                let config = TiffEncodeConfig::new()
+                    .with_compression(compression)
+                    .with_big_tiff(compression == Compression::Lzw);
+                let data = encode(&pixels.as_view(), &config, &Unstoppable).unwrap();
+                if compression == Compression::Uncompressed {
+                    let mut decoder = Decoder::open(Cursor::new(&data)).unwrap();
+                    decoder.next_image().unwrap();
+                    let mut ifd = decoder.current_ifd();
+                    let start = ifd.get_tag_unsigned::<u32>(Tag::StripOffsets).unwrap() as usize;
+                    let len = ifd.get_tag_unsigned::<u32>(Tag::StripByteCounts).unwrap() as usize;
+                    assert_eq!(&data[start..start + len], expected, "{bits} {order:?}");
+                }
+                let out = decode(&data, &native(), &Unstoppable)
+                    .unwrap_or_else(|err| panic!("{bits} {order:?} {compression:?}: {err}"));
+                assert_eq!(out.pixels.format().layout(), layout);
+                assert_eq!(out.pixels.format().alpha(), pixels.format().alpha());
+                assert_eq!(
+                    out.pixels.as_view().as_contiguous_bytes().unwrap(),
+                    raw,
+                    "{bits} {order:?} {compression:?}"
+                );
+                if let Some(dir) = std::env::var_os("ZENTIFF_PACKED_ORACLE_DIR") {
+                    let path = std::path::Path::new(&dir)
+                        .join(format!("{order:?}-{bits}-{compression:?}"));
+                    std::fs::write(path.with_extension("tif"), &data).unwrap();
+                    std::fs::write(path.with_extension("raw"), &raw).unwrap();
+                }
+                #[cfg(feature = "zencodec")]
+                {
+                    use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
+                    let codec = zentiff::codec::TiffEncoderCodecConfig::from_config(config);
+                    let file = codec
+                        .job()
+                        .encoder()
+                        .unwrap()
+                        .encode(pixels.as_view())
+                        .unwrap();
+                    let out = decode(file.data(), &native(), &Unstoppable).unwrap();
+                    assert_eq!(out.pixels.format().layout(), layout);
+                    assert_eq!(out.pixels.as_view().as_contiguous_bytes().unwrap(), raw);
+                }
+            }
+        }
+    }
 }

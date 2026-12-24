@@ -2864,3 +2864,32 @@ fn photometric_default_and_t4_options() {
         }
     }
 }
+
+#[cfg(feature = "jpeg-legacy")]
+#[test]
+fn old_jpeg_external_ranges_are_image_data() {
+    let dir = codec_corpus::Corpus::new()
+        .unwrap()
+        .get("tiff-conformance")
+        .unwrap()
+        .join("valid");
+    for (name, offsets) in [
+        (
+            "ojpeg_single_strip_no_rowsperstrip.tiff",
+            &[7364, 7568, 7664][..],
+        ),
+        ("ojpeg_chewey_subsamp21_multi_strip.tiff", &[760][..]),
+    ] {
+        let data = std::fs::read(dir.join(name)).unwrap();
+        let inv = inventory(&data);
+        inv.validate().unwrap();
+        for offset in offsets {
+            assert!(
+                inv.parts().iter().any(
+                    |p| p.range().contains(offset) && p.disposition() == Disposition::ImageData
+                ),
+                "{name} offset {offset}: {inv}"
+            );
+        }
+    }
+}

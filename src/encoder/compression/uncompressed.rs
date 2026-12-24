@@ -13,8 +13,17 @@ impl Compression for Uncompressed {
 }
 
 impl CompressionAlgorithm for Uncompressed {
-    fn write_to<W: Write>(&mut self, writer: &mut W, bytes: &[u8]) -> Result<u64, io::Error> {
-        writer.write_all(bytes).map(|()| bytes.len() as u64)
+    fn write_with_stop<W: Write>(
+        &mut self,
+        writer: &mut W,
+        bytes: &[u8],
+        stop: &dyn enough::Stop,
+    ) -> io::Result<u64> {
+        for block in bytes.chunks(128 * 1024) {
+            stop.check().map_err(crate::tiff::error::stopped_io)?;
+            writer.write_all(block)?;
+        }
+        Ok(bytes.len() as u64)
     }
 }
 

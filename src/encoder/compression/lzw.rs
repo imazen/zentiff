@@ -14,11 +14,36 @@ impl Compression for Lzw {
 }
 
 impl CompressionAlgorithm for Lzw {
-    fn write_to<W: Write>(&mut self, writer: &mut W, bytes: &[u8]) -> Result<u64, io::Error> {
+    fn write_with_stop<W: Write>(
+        &mut self,
+        writer: &mut W,
+        bytes: &[u8],
+        stop: &dyn enough::Stop,
+    ) -> io::Result<u64> {
         let mut encoder = LZWEncoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8);
-        let result = encoder.into_stream(writer).encode_all(bytes);
-        let byte_count = result.bytes_written as u64;
-        result.status.map(|_| byte_count)
+        let mut stream = encoder.into_stream(writer);
+        // Bound the streaming buffer independently of weezl's default.
+        let size = bytes
+            .len()
+            .clamp(256, crate::tiff::encoder::LZW_STREAM_BUFFER);
+        let mut buffer =
+            bytemuck::allocation::try_zeroed_vec(size).map_err(|()| io::ErrorKind::OutOfMemory)?;
+        stream.set_buffer(&mut buffer);
+        // Preserve a single dictionary and end marker across input blocks.
+        let mut remaining = bytes;
+        let mut written = 0;
+        while remaining.len() > 16384 {
+            stop.check().map_err(crate::tiff::error::stopped_io)?;
+            let (head, tail) = remaining.split_at(16384);
+            let result = stream.encode(head);
+            result.status?;
+            written += result.bytes_written as u64;
+            remaining = tail;
+        }
+        stop.check().map_err(crate::tiff::error::stopped_io)?;
+        let result = stream.encode_all(remaining);
+        result.status?;
+        Ok(written + result.bytes_written as u64)
     }
 }
 
@@ -27,6 +52,37 @@ mod tests {
     use super::*;
     use crate::tiff::encoder::compression::tests::TEST_DATA;
     use std::io::Cursor;
+
+    #[test]
+    fn incompressible_strip_streams_in_bounded_writes() {
+        #[derive(Default)]
+        struct Sink {
+            max: usize,
+            total: usize,
+        }
+        impl Write for Sink {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.max = self.max.max(bytes.len());
+                self.total += bytes.len();
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut seed = 7u32;
+        let bytes: Vec<_> = (0..256 * 1024)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> 24) as u8
+            })
+            .collect();
+        let mut sink = Sink::default();
+        let written = Lzw.write_to(&mut sink, &bytes).unwrap();
+        assert_eq!(written, sink.total as u64);
+        assert!(sink.total > 128 * 1024);
+        assert!((1..=64 * 1024).contains(&sink.max));
+    }
 
     #[test]
     fn test_lzw() {

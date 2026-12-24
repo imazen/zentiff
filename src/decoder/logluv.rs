@@ -2,14 +2,20 @@ use std::io::{Read, Take};
 
 use crate::tiff::TiffError;
 
-pub struct LogLuv24<R> {
+pub struct LogLuv24<'a, R> {
+    stop: &'a dyn enough::Stop,
     reader: Take<R>,
     /// The required buffer size. We only decompressed all samples at once.
     chunk_sz: usize,
 }
 
-impl<R> LogLuv24<R> {
-    pub fn new(reader: R, n: u64, npixels: u32) -> Result<Self, TiffError>
+impl<'a, R> LogLuv24<'a, R> {
+    pub fn new(
+        reader: R,
+        n: u64,
+        npixels: u32,
+        stop: &'a dyn enough::Stop,
+    ) -> Result<Self, TiffError>
     where
         R: Read,
     {
@@ -20,13 +26,20 @@ impl<R> LogLuv24<R> {
         )?;
 
         let reader = reader.take(n);
-        Ok(LogLuv24 { reader, chunk_sz })
+        Ok(LogLuv24 {
+            reader,
+            chunk_sz,
+            stop,
+        })
     }
 
-    fn expand_buf(buf: &mut [u8]) {
+    fn expand_buf(&self, buf: &mut [u8]) -> std::io::Result<()> {
         let data_len = buf.len() / 4;
 
         for i in (0..data_len / 3).rev() {
+            if i.is_multiple_of(4096) {
+                self.stop.check().map_err(crate::tiff::error::stopped_io)?;
+            }
             let ch = buf.as_chunks_mut::<3>().0[i];
             let [a, b, c] = ch.map(u32::from);
 
@@ -40,10 +53,11 @@ impl<R> LogLuv24<R> {
             into[4..8].copy_from_slice(&f32::to_ne_bytes(g));
             into[8..12].copy_from_slice(&f32::to_ne_bytes(b));
         }
+        Ok(())
     }
 }
 
-impl<R: Read> Read for LogLuv24<R> {
+impl<R: Read> Read for LogLuv24<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         self.read_exact(buf)?;
         Ok(buf.len())
@@ -66,7 +80,7 @@ impl<R: Read> Read for LogLuv24<R> {
 
         let data_len = buf.len() / 4;
         self.reader.read_exact(&mut buf[..data_len])?;
-        Self::expand_buf(buf);
+        self.expand_buf(buf)?;
 
         Ok(())
     }
@@ -124,14 +138,20 @@ fn packbits_decode<R: Read, const N: usize>(
     Ok(())
 }
 
-pub struct LogLuv32<R> {
+pub struct LogLuv32<'a, R> {
+    stop: &'a dyn enough::Stop,
     reader: Take<R>,
     /// The required buffer size. We only decompressed all samples at once.
     chunk_sz: usize,
 }
 
-impl<R: Read> LogLuv32<R> {
-    pub fn new(reader: R, n: u64, npixels: u32) -> Result<Self, TiffError> {
+impl<'a, R: Read> LogLuv32<'a, R> {
+    pub fn new(
+        reader: R,
+        n: u64,
+        npixels: u32,
+        stop: &'a dyn enough::Stop,
+    ) -> Result<Self, TiffError> {
         let chunk_sz = usize::try_from(
             u64::from(npixels)
                 .checked_mul(4 * 3)
@@ -139,7 +159,11 @@ impl<R: Read> LogLuv32<R> {
         )?;
 
         let reader = reader.take(n);
-        Ok(LogLuv32 { reader, chunk_sz })
+        Ok(LogLuv32 {
+            reader,
+            chunk_sz,
+            stop,
+        })
     }
 
     fn decode_rle_row(&mut self, row: &mut [u8]) -> std::io::Result<()>
@@ -155,12 +179,15 @@ impl<R: Read> LogLuv32<R> {
         Ok(())
     }
 
-    fn expand_row(row: &mut [u8]) {
+    fn expand_row(&self, row: &mut [u8]) -> std::io::Result<()> {
         let n_pixels = row.len() / 12;
 
         // Work backwards, the 32-bit compressed raw data is at the front of the row buffer and
         // this avoids overwriting data before we read it.
         for i in (0..n_pixels).rev() {
+            if i.is_multiple_of(4096) {
+                self.stop.check().map_err(crate::tiff::error::stopped_io)?;
+            }
             let raw = row.as_chunks_mut::<4>().0[i];
 
             let [bx, by, bz] = luv32_to_xyz(u32::from_be_bytes(raw));
@@ -171,10 +198,11 @@ impl<R: Read> LogLuv32<R> {
             into[4..8].copy_from_slice(&f32::to_ne_bytes(g));
             into[8..12].copy_from_slice(&f32::to_ne_bytes(b));
         }
+        Ok(())
     }
 }
 
-impl<R: Read> Read for LogLuv32<R> {
+impl<R: Read> Read for LogLuv32<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         self.read_exact(buf)?;
         Ok(buf.len())
@@ -184,7 +212,7 @@ impl<R: Read> Read for LogLuv32<R> {
     fn read_exact(&mut self, buf: &mut [u8]) -> std::io::Result<()> {
         for row in buf.chunks_exact_mut(self.chunk_sz) {
             self.decode_rle_row(row)?;
-            Self::expand_row(row);
+            self.expand_row(row)?;
         }
 
         Ok(())
@@ -192,14 +220,20 @@ impl<R: Read> Read for LogLuv32<R> {
 }
 
 /// Pack-Bits like encoding for a single 16-bit log-L sample.
-pub struct LogLuv16<R> {
+pub struct LogLuv16<'a, R> {
+    stop: &'a dyn enough::Stop,
     reader: Take<R>,
     /// The required buffer size. We only decompressed all samples at once.
     chunk_sz: usize,
 }
 
-impl<R: Read> LogLuv16<R> {
-    pub fn new(reader: R, n: u64, npixels: u32) -> Result<Self, TiffError> {
+impl<'a, R: Read> LogLuv16<'a, R> {
+    pub fn new(
+        reader: R,
+        n: u64,
+        npixels: u32,
+        stop: &'a dyn enough::Stop,
+    ) -> Result<Self, TiffError> {
         let chunk_sz = usize::try_from(
             u64::from(npixels)
                 .checked_mul(4)
@@ -207,7 +241,11 @@ impl<R: Read> LogLuv16<R> {
         )?;
 
         let reader = reader.take(n);
-        Ok(LogLuv16 { reader, chunk_sz })
+        Ok(LogLuv16 {
+            reader,
+            chunk_sz,
+            stop,
+        })
     }
 
     fn decode_rle_row(&mut self, row: &mut [u8]) -> std::io::Result<()>
@@ -223,12 +261,15 @@ impl<R: Read> LogLuv16<R> {
         Ok(())
     }
 
-    fn expand_row(row: &mut [u8]) {
+    fn expand_row(&self, row: &mut [u8]) -> std::io::Result<()> {
         let n_pixels = row.len() / 4;
 
         // Work backwards, the 32-bit compressed raw data is at the front of the row buffer and
         // this avoids overwriting data before we read it.
         for i in (0..n_pixels).rev() {
+            if i.is_multiple_of(4096) {
+                self.stop.check().map_err(crate::tiff::error::stopped_io)?;
+            }
             let raw = row.as_chunks_mut::<2>().0[i];
 
             let l = u16::from(raw[0]) << 8 | u16::from(raw[1]);
@@ -237,10 +278,11 @@ impl<R: Read> LogLuv16<R> {
             let into = &mut row.as_chunks_mut::<4>().0[i];
             into[0..4].copy_from_slice(&f32::to_ne_bytes(by));
         }
+        Ok(())
     }
 }
 
-impl<R: Read> Read for LogLuv16<R> {
+impl<R: Read> Read for LogLuv16<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         self.read_exact(buf)?;
         Ok(buf.len())
@@ -250,7 +292,7 @@ impl<R: Read> Read for LogLuv16<R> {
     fn read_exact(&mut self, buf: &mut [u8]) -> std::io::Result<()> {
         for row in buf.chunks_exact_mut(self.chunk_sz) {
             self.decode_rle_row(row)?;
-            Self::expand_row(row);
+            self.expand_row(row)?;
         }
 
         Ok(())

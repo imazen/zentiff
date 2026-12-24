@@ -18,7 +18,12 @@ impl Compression for Packbits {
 }
 
 impl CompressionAlgorithm for Packbits {
-    fn write_to<W: Write>(&mut self, writer: &mut W, bytes: &[u8]) -> Result<u64, io::Error> {
+    fn write_with_stop<W: Write>(
+        &mut self,
+        writer: &mut W,
+        bytes: &[u8],
+        stop: &dyn enough::Stop,
+    ) -> io::Result<u64> {
         // Inspired by https://github.com/skirridsystems/packbits
 
         const MIN_REPT: u8 = 3; // Minimum run to compress between differ blocks
@@ -64,6 +69,9 @@ impl CompressionAlgorithm for Packbits {
         bytes_pending += 1;
 
         while src_count - 1 != 0 {
+            if src_index.is_multiple_of(8192) {
+                stop.check().map_err(crate::tiff::error::stopped_io)?;
+            }
             src_count -= 1;
             curr_byte = bytes[src_index];
             src_index += 1;

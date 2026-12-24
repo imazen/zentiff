@@ -41,6 +41,8 @@ pub type Predictor = crate::tiff::tags::Predictor;
 #[cfg(feature = "deflate")]
 pub type DeflateLevel = compression::DeflateLevel;
 
+pub(crate) const LZW_STREAM_BUFFER: usize = 64 * 1024;
+
 // Fork note: upstream main marks this `#[non_exhaustive]`; the fork keeps the
 // tiff 0.11.3 shape so it can stand in for the crates.io release via [patch].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -646,6 +648,7 @@ pub struct ImageEncoder<'a, W: 'a + Write + Seek, C: ColorType, K: TiffKind> {
     rows_per_strip: u64,
     strip_offsets: Vec<K::OffsetType>,
     strip_byte_count: Vec<K::OffsetType>,
+    packed_bits: Option<u16>,
     dropped: bool,
     compression: Compression,
     predictor: Predictor,
@@ -738,6 +741,7 @@ impl<'a, W: 'a + Write + Seek, T: ColorType, K: TiffKind> ImageEncoder<'a, W, T,
             height,
             strip_offsets: Vec::new(),
             strip_byte_count: Vec::new(),
+            packed_bits: None,
             dropped: false,
             compression,
             predictor,
@@ -784,6 +788,17 @@ impl<'a, W: 'a + Write + Seek, T: ColorType, K: TiffKind> ImageEncoder<'a, W, T,
     where
         [T::Inner]: TiffValue,
     {
+        self.write_strip_with_stop(value, &enough::Unstoppable)
+    }
+
+    fn write_strip_with_stop(
+        &mut self,
+        value: &[T::Inner],
+        stop: &dyn enough::Stop,
+    ) -> TiffResult<()>
+    where
+        [T::Inner]: TiffValue,
+    {
         let samples = self.next_strip_sample_count();
         if u64::try_from(value.len())? != samples {
             return Err(io::Error::new(
@@ -795,31 +810,96 @@ impl<'a, W: 'a + Write + Seek, T: ColorType, K: TiffKind> ImageEncoder<'a, W, T,
 
         // Prediction goes back one full pixel, including extra samples.
         let samples_per_pixel = T::BITS_PER_SAMPLE.len() + self.extra_samples.len();
-        let offset = match self.predictor {
-            Predictor::None => self.encoder.write_data(value)?,
+        let offset = self.encoder.writer.offset();
+        let writer = &mut self.encoder.writer;
+        match self.predictor {
+            Predictor::None => writer.write_bytes_with_stop(&value.data(), stop)?,
             Predictor::Horizontal => {
                 let mut row_result = Vec::with_capacity(value.len());
                 for row in value.chunks_exact(self.row_samples as usize) {
+                    stop.check()?;
                     T::horizontal_predict(row, samples_per_pixel, &mut row_result);
                 }
-                self.encoder.write_data(row_result.as_slice())?
+                writer.write_bytes_with_stop(&row_result.as_slice().data(), stop)?
             }
             Predictor::FloatingPoint => {
                 let mut row_result = Vec::with_capacity(std::mem::size_of_val(value));
                 for row in value.chunks_exact(self.row_samples as usize) {
+                    stop.check()?;
                     T::floating_point_predict(row, samples_per_pixel, &mut row_result);
                 }
-                self.encoder.write_data(row_result.as_slice())?
+                writer.write_bytes_with_stop(&row_result.as_slice().data(), stop)?
             }
         };
 
+        self.record_strip(offset)
+    }
+
+    fn record_strip(&mut self, offset: u64) -> TiffResult<()> {
         let byte_count = self.encoder.last_written() as usize;
+        self.strip_offsets
+            .try_reserve(1)
+            .map_err(|_| TiffError::LimitsExceeded)?;
+        self.strip_byte_count
+            .try_reserve(1)
+            .map_err(|_| TiffError::LimitsExceeded)?;
 
         self.strip_offsets.push(K::convert_offset(offset)?);
         self.strip_byte_count.push(byte_count.try_into()?);
 
         self.strip_idx += 1;
         Ok(())
+    }
+
+    /// Apply the configured compressor to a single strip, leaving IFD
+    /// writes uncompressed even if writing this strip fails.
+    pub(crate) fn write_compressed_strip(
+        &mut self,
+        value: &[T::Inner],
+        stop: &dyn enough::Stop,
+    ) -> TiffResult<()>
+    where
+        [T::Inner]: TiffValue,
+    {
+        self.encoder
+            .writer
+            .set_compression(self.compression.get_algorithm());
+        let result = self.write_strip_with_stop(value, stop);
+        self.encoder.writer.reset_compression();
+        result
+    }
+
+    /// The caller has packed unsigned codes into independently padded TIFF rows.
+    pub(crate) fn write_packed_strip(
+        &mut self,
+        value: &[u8],
+        bits: u16,
+        stop: &dyn enough::Stop,
+    ) -> TiffResult<()> {
+        let rows = self.next_strip_sample_count() / self.row_samples;
+        let bytes = self
+            .row_samples
+            .checked_mul(u64::from(bits))
+            .and_then(|n| n.div_ceil(8).checked_mul(rows))
+            .ok_or(TiffError::IntSizeError)?;
+        if rows == 0
+            || bytes != value.len() as u64
+            || self.predictor != Predictor::None
+            || self.packed_bits.is_some_and(|prior| prior != bits)
+        {
+            return Err(
+                io::Error::new(io::ErrorKind::InvalidInput, "invalid packed TIFF strip").into(),
+            );
+        }
+        self.packed_bits = Some(bits);
+        self.encoder
+            .writer
+            .set_compression(self.compression.get_algorithm());
+        let offset = self.encoder.writer.offset();
+        let result = self.encoder.writer.write_bytes_with_stop(value, stop);
+        self.encoder.writer.reset_compression();
+        result?;
+        self.record_strip(offset)
     }
 
     /// Write strips from data
@@ -908,7 +988,13 @@ impl<'a, W: 'a + Write + Seek, T: ColorType, K: TiffKind> ImageEncoder<'a, W, T,
     }
 
     fn finish_internal(&mut self) -> TiffResult<DirectoryOffset<K>> {
-        if self.extra_samples.is_empty() {
+        if let Some(bits) = self.packed_bits {
+            let channels = T::BITS_PER_SAMPLE.len() + self.extra_samples.len();
+            self.encoder
+                .write_tag(Tag::BitsPerSample, &vec![bits; channels][..])?;
+            self.encoder
+                .write_tag(Tag::SamplesPerPixel, u16::try_from(channels)?)?;
+        } else if self.extra_samples.is_empty() {
             self.encoder
                 .write_tag(Tag::BitsPerSample, <T>::BITS_PER_SAMPLE)?;
         } else {

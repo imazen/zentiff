@@ -47,10 +47,10 @@ fn jpeg_pages_match_libjpeg_turbo() {
 }
 
 // libtiff exposes the stored components. The reference applies TIFF's WhiteIsZero
-// inversion, planar interleave, and CMYK-to-RGBA conversion where needed. The legacy
-// hashes preserve the previous decoder's rounding on the same fixtures.
+// inversion, planar interleave, and CMYK-to-RGBA conversion where needed.
+// Both decoder features must match the same independent reference.
 #[test]
-fn jpeg_layouts_match_the_selected_decoder() {
+fn jpeg_layouts_match_libtiff() {
     use zentiff::TiffColorType::{CMYK, Gray, RGB, RGBA};
 
     let cases = [
@@ -59,38 +59,33 @@ fn jpeg_layouts_match_the_selected_decoder() {
             include_bytes!("fixtures/jpeg-layouts/gray-white-is-zero.tif").as_slice(),
             (16, 16, 1, Gray(8)),
             0x08f770207be7db1a,
-            0xb530a6b2db2a7028,
         ),
         (
             "cmyk",
             include_bytes!("fixtures/jpeg-layouts/cmyk.tif").as_slice(),
             (16, 16, 4, CMYK(8)),
             0x0ad0b86676feb80d,
-            0x3f62f1cc2727eaa6,
         ),
         (
             "planar-rgb",
             include_bytes!("fixtures/jpeg-layouts/planar-rgb.tif").as_slice(),
             (16, 16, 3, RGB(8)),
             0xeed9d78e2ac06f11,
-            0x01e44264679a7a69,
         ),
         (
             "rgb-with-extra-sample",
             include_bytes!("fixtures/jpeg-layouts/rgb-with-extra-sample.tif").as_slice(),
             (16, 16, 4, RGBA(8)),
             0x2fee1eaa4ec14d65,
-            0x764286c4b3ade207,
         ),
         (
             "changed-color-space-second-tile",
             include_bytes!("fixtures/jpeg-layouts/changed-color-space-second-tile.tif").as_slice(),
             (32, 16, 3, RGB(8)),
             0x45304815a1e5f76c,
-            0x1b7a4344eac50e8c,
         ),
     ];
-    for (name, data, (width, height, channels, color), libtiff, legacy) in cases {
+    for (name, data, (width, height, channels, color), libtiff) in cases {
         let image = decode(data, &TiffDecodeConfig::default(), &Unstoppable).unwrap();
         assert_eq!(
             (image.pixels.width(), image.pixels.height()),
@@ -100,14 +95,90 @@ fn jpeg_layouts_match_the_selected_decoder() {
         assert_eq!(image.info.color_type, color, "{name}");
         let pixels = image.pixels.as_view().as_contiguous_bytes().unwrap();
         assert_eq!(pixels.len(), (width * height * channels) as usize, "{name}");
+        assert_eq!(fnv1a64(pixels), libtiff, "{name}: differs from libtiff");
+    }
+}
+
+/// LibTIFF 4.7.2 raw YCbCr blocks, independently upsampled with the
+/// 3:1 triangle filter, then converted with the TIFF luma and
+/// ReferenceBlackWhite tags. The padded tile has different edge chroma
+/// from the same image encoded as a strip.
+#[cfg(feature = "jpeg-legacy")]
+#[test]
+fn old_jpeg_tables_strips_and_tiles() {
+    let dir = codec_corpus::Corpus::new()
+        .unwrap()
+        .get("tiff-conformance")
+        .unwrap()
+        .join("valid");
+    for (name, width, height, hash) in [
+        (
+            "ojpeg_chewey_subsamp21_multi_strip.tiff",
+            392,
+            575,
+            0x4bea745a41206a65,
+        ),
+        (
+            "ojpeg_single_strip_no_rowsperstrip.tiff",
+            234,
+            213,
+            0x78afb42bc0dd4046,
+        ),
+        (
+            "ojpeg_zackthecat_subsamp22_single_strip.tiff",
+            234,
+            213,
+            0xc3a5bfe655b62a90,
+        ),
+        ("smallliz.tif", 160, 160, 0xcfdae499706e6a87),
+        ("zackthecat.tif", 234, 213, 0xc3a5bfe655b62a90),
+    ] {
+        let data = std::fs::read(dir.join(name)).unwrap();
+        let out = decode(&data, &TiffDecodeConfig::default(), &Unstoppable).unwrap();
         assert_eq!(
-            fnv1a64(pixels),
-            if cfg!(feature = "jpeg") {
-                libtiff
-            } else {
-                legacy
-            },
+            (out.pixels.width(), out.pixels.height()),
+            (width, height),
             "{name}"
+        );
+        let rgb = out.pixels.as_view().as_contiguous_bytes().unwrap();
+        assert_eq!(fnv1a64(rgb), hash, "{name}");
+        // A request for native samples must never yield converted RGB.
+        assert!(
+            decode(
+                &data,
+                &TiffDecodeConfig::default().with_native_samples(true),
+                &Unstoppable
+            )
+            .is_err()
+        );
+    }
+}
+
+#[cfg(feature = "jpeg-legacy")]
+#[test]
+fn old_jpeg_requires_a_bounded_interchange_stream() {
+    let dir = codec_corpus::Corpus::new()
+        .unwrap()
+        .get("tiff-conformance")
+        .unwrap();
+    let mut data = std::fs::read(dir.join("valid/smallliz.tif")).unwrap();
+    // This classic TIFF's interchange stream starts at byte 8 and is 4608 bytes long.
+    let le = data.starts_with(b"II");
+    let field = &mut data[4830..4834];
+    assert_eq!(
+        field,
+        if le {
+            4608u32.to_le_bytes()
+        } else {
+            4608u32.to_be_bytes()
+        }
+    );
+    for value in [0, 0xff] {
+        data[4830..4834].fill(value);
+        let err = decode(&data, &TiffDecodeConfig::default(), &Unstoppable).unwrap_err();
+        assert!(
+            err.to_string().contains("JPEGInterchangeFormatLength"),
+            "{err}"
         );
     }
 }
