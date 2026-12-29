@@ -3,7 +3,7 @@
 //! components in their original order. Orientation also belongs to the TIFF.
 
 use crate::tiff::{TiffError, TiffFormatError, TiffResult};
-use zenjpeg::decoder::{Decoder, OutputTarget};
+use zenjpeg::decoder::{Decoder, Output, Reconstruction, Rows};
 
 fn corrupt(message: &str) -> TiffError {
     TiffError::FormatError(TiffFormatError::CompressedDataCorrupt(message.into()))
@@ -20,7 +20,10 @@ pub(super) fn decode(
     }
     let pulse = how_far::StopOnly::borrowed(stop);
     let mut reader = Decoder::new()
-        .output_target(OutputTarget::Native16)
+        .with_output(Output::Source {
+            format: Rows::Components16,
+            via: Reconstruction::Native,
+        })
         .auto_orient(false)
         .num_threads(1)
         .max_pixels(limit as u64)
