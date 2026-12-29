@@ -20,7 +20,7 @@ use crate::tiff::tags::Tag;
 use enough::Stop;
 use whereat::at;
 use zenjpeg::container::{MarkerKind, marker};
-use zenjpeg::decoder::{ColorSpace, OutputTarget, PixelFormat};
+use zenjpeg::decoder::{ColorSpace, Output, OutputTarget, PixelFormat, Reconstruction, Rows};
 
 /// Decode a JPEG page with zenjpeg, or `Ok(None)` when this path does not handle it.
 ///
@@ -147,13 +147,18 @@ pub(crate) fn decode_page<R: std::io::Read + std::io::Seek>(
     } else {
         PixelFormat::Rgb
     };
-    let mut jpeg = zenjpeg::decoder::Decoder::new()
-        .output_format(format)
+    let target = if precision == 12 {
+        OutputTarget::Native16
+    } else {
+        OutputTarget::Srgb8
+    };
+    let jpeg = zenjpeg::decoder::Decoder::new()
+        .with_output(Output::Pixels {
+            format: Some(format),
+            target,
+        })
         .auto_orient(false)
         .num_threads(1);
-    if precision == 12 {
-        jpeg = jpeg.output_target(OutputTarget::Native16);
-    }
     let mut merged = Vec::new();
     let mut checked_header: Option<(usize, &[u8], bool)> = None;
     for (i, (&offset, &count)) in offsets.iter().zip(&counts).enumerate() {
@@ -339,7 +344,10 @@ fn read_components<const N: usize>(
 ) -> Result<Option<RawChunk>> {
     let pulse = how_far::StopOnly::borrowed(stop);
     let decoder = zenjpeg::decoder::Decoder::new()
-        .output_target(OutputTarget::Native16)
+        .with_output(Output::Source {
+            format: Rows::Components16,
+            via: Reconstruction::Native,
+        })
         .auto_orient(false)
         .num_threads(1);
     let mut reader = match decoder.scanline_reader_with_pulse(stream, Some(&pulse)) {

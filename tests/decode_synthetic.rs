@@ -877,9 +877,12 @@ fn jpeg_parts(stream: Vec<u8>) -> JpegParts {
 /// Decode the original, unsplit JPEG directly into its own component space.
 #[cfg(feature = "jpeg-legacy")]
 fn whole_jpeg_components(stream: &[u8]) -> Vec<u8> {
-    use zenjpeg::decoder::{Decoder, OutputTarget};
+    use zenjpeg::decoder::{Decoder, Output, Reconstruction, Rows};
     let mut input = Decoder::new()
-        .output_target(OutputTarget::Native16)
+        .with_output(Output::Source {
+            format: Rows::Components16,
+            via: Reconstruction::Native,
+        })
         .scanline_reader(stream)
         .unwrap();
     let (width, height) = (input.width() as usize, input.height() as usize);

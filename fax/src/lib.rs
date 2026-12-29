@@ -1,4 +1,5 @@
 //! Pure-Rust CCITT Group 3 and Group 4 bi-level (1-bit black-and-white) image
+#![allow(clippy::items_after_test_module)]
 //! decoder and Group 4 encoder.
 //!
 //! Designed for PDF (`CCITTFaxDecode`, ISO 32000-1/2 §7.4.6), TIFF (Compression
